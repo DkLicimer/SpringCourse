@@ -4,17 +4,18 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { 
-  CheckSquare, 
-  Calendar, 
-  Table, 
-  Users, 
+import {
+  CheckSquare,
+  Calendar,
+  Table,
+  Users,
   LayoutDashboard,
-  FileText, 
-  Menu, 
+  FileText,
+  Menu,
   X,
   ClipboardList,
-  CalendarCheck
+  CalendarCheck,
+  Archive,
 } from "lucide-react";
 import { LogoutButton } from "@/components/LogoutButton";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -43,14 +44,12 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
       icon: <CheckSquare className="h-5 w-5" />,
       roles: ["ADMIN", "EMPLOYEE"],
     },
-    // ⚡ ПЛАШКА В МЕНЮ «ОТЧЕТ ЗА ДЕНЬ» (ПУНКТ 10)
     {
       title: "Отчет за день",
       href: "/app/daily-report",
       icon: <CalendarCheck className="h-5 w-5" />,
       roles: ["ADMIN", "EMPLOYEE"],
     },
-    // ПЛАШКА «МОИ ОБЯЗАННОСТИ» (ПУНКТ 8)
     {
       title: "Мои обязанности",
       href: "/app/duties",
@@ -87,6 +86,12 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
       icon: <LayoutDashboard className="h-5 w-5" />,
       roles: ["ADMIN"],
     },
+    {
+      title: "Импорт из архива",
+      href: "/app/import",
+      icon: <Archive className="h-5 w-5" />,
+      roles: ["ADMIN"],
+    },
   ];
 
   const filteredMenuItems = menuItems.filter((item) =>
@@ -113,8 +118,8 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
                 key={item.href}
                 href={item.href}
                 className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium ${
-                  isActive 
-                    ? "bg-blue-600 text-white" 
+                  isActive
+                    ? "bg-blue-600 text-white"
                     : "text-slate-300 hover:bg-slate-800 hover:text-white"
                 }`}
               >
@@ -132,17 +137,17 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
       {/* МОБИЛЬНЫЙ САЙДБАР */}
       {isMobileOpen && (
         <div className="fixed inset-0 z-40 md:hidden flex">
-          <div 
+          <div
             className="fixed inset-0 bg-slate-900/60"
             onClick={() => setIsMobileOpen(false)}
           />
-          
+
           <aside className="relative flex flex-col w-64 max-w-xs bg-slate-900 text-white h-full z-50">
             <div className="flex items-center justify-between h-16 px-4 border-b border-slate-800">
               <span className="text-lg font-bold tracking-wider text-blue-400">
                 TASK MANAGER
               </span>
-              <button 
+              <button
                 onClick={() => setIsMobileOpen(false)}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
@@ -158,8 +163,8 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
                     href={item.href}
                     onClick={() => setIsMobileOpen(false)}
                     className={`flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm font-medium ${
-                      isActive 
-                        ? "bg-blue-600 text-white" 
+                      isActive
+                        ? "bg-blue-600 text-white"
                         : "text-slate-300 hover:bg-slate-800 hover:text-white"
                     }`}
                   >
@@ -190,7 +195,7 @@ export function AppShell({ children, sessionUser }: AppShellProps) {
               Рабочее пространство
             </h1>
           </div>
-          
+
           <div className="flex items-center gap-2 md:gap-3">
             <GeneralChatWidget currentUserId={sessionUser.id} isAdmin={isAdmin} />
             <NotificationBell />

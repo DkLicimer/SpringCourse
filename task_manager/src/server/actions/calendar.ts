@@ -5,7 +5,8 @@ import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
-import { createNotification } from "./notifications";
+import { escapeHtml, getAppUrl } from "@/lib/mail";
+import { notifyUser } from "@/lib/notify";
 
 interface CreateEventInput {
   title: string;
@@ -22,14 +23,48 @@ interface UpdateEventInput extends CreateEventInput {
 
 // Форматирование даты под часовой пояс Читы (UTC+9)
 function formatChitaTime(date: Date): string {
-  return date.toLocaleString("ru-RU", { 
+  return date.toLocaleString("ru-RU", {
     timeZone: "Asia/Chita",
     day: "numeric",
     month: "long",
     year: "numeric",
     hour: "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
   });
+}
+
+function buildMeetingBodyHtml(params: {
+  intro: string;
+  title: string;
+  formattedTime: string;
+  description?: string | null;
+}) {
+  const safeIntro = escapeHtml(params.intro);
+  const safeTitle = escapeHtml(params.title);
+  const safeTime = escapeHtml(params.formattedTime);
+  const safeDesc = params.description ? escapeHtml(params.description) : "";
+
+  return `
+    <p style="font-size: 14px; line-height: 1.6; margin-top: 0;">${safeIntro}</p>
+    <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+      <tr>
+        <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b; width: 140px;">Тема встречи:</td>
+        <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #0f172a;">${safeTitle}</td>
+      </tr>
+      <tr>
+        <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Дата и время:</td>
+        <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #2563eb;">${safeTime} (Чита, UTC+9)</td>
+      </tr>
+      ${
+        safeDesc
+          ? `<tr>
+              <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Повестка:</td>
+              <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #334155;">${safeDesc}</td>
+            </tr>`
+          : ""
+      }
+    </table>
+  `;
 }
 
 export async function createCalendarEvent(input: CreateEventInput) {
@@ -66,8 +101,8 @@ export async function createCalendarEvent(input: CreateEventInput) {
         OR: [
           { type: "BUSY" },
           { type: "GC" },
-          { bookedBy: { role: "EMPLOYEE" } }
-        ]
+          { bookedBy: { role: "EMPLOYEE" } },
+        ],
       },
     });
 
@@ -78,21 +113,27 @@ export async function createCalendarEvent(input: CreateEventInput) {
     }
   }
 
+  const cleanTitle = title.trim();
+  const cleanDescription = description ? description.trim() : null;
+  const uniqueParticipantIds = Array.from(new Set(participantIds || []));
+
   const event = await prisma.calendarEvent.create({
     data: {
-      title: title.trim(),
+      title: cleanTitle,
       startTime: start,
       endTime: end,
       type,
-      description: description ? description.trim() : null,
+      description: cleanDescription,
       bookedById: session.user.id,
-      participants: participantIds && participantIds.length > 0 ? {
-        connect: participantIds.map(id => ({ id }))
-      } : undefined
+      participants:
+        uniqueParticipantIds.length > 0
+          ? { connect: uniqueParticipantIds.map((id) => ({ id })) }
+          : undefined,
     },
   });
 
   const chitaFormattedTime = formatChitaTime(start);
+  const appUrl = getAppUrl();
 
   if (!isAdmin && (type === "FREE" || type === "GC")) {
     try {
@@ -101,66 +142,50 @@ export async function createCalendarEvent(input: CreateEventInput) {
         select: { id: true },
       });
 
+      const msg = `Сотрудник ${session.user.name} записался на встречу «${cleanTitle}» на ${chitaFormattedTime} (Чита).`;
       for (const admin of admins) {
-        await createNotification(
-          admin.id,
-          `Сотрудник ${session.user.name} записался на встречу «${title}» на ${chitaFormattedTime} (Чита).`,
-          `/app/calendar`
-        );
+        if (admin.id === session.user.id) continue;
+        await notifyUser({
+          userId: admin.id,
+          text: msg,
+          link: "/app/calendar",
+          emailSubject: `Запись на встречу: ${cleanTitle} | Календарь`,
+          emailBadge: "Календарь",
+          emailCtaText: "Открыть в Календаре",
+          vkText: `📅 ${msg}\n\n🔗 ${appUrl}/app/calendar`,
+          awaitExternal: false,
+        });
       }
     } catch (err) {
       console.error("Не удалось отправить уведомление администраторам о встрече:", err);
     }
   }
 
-  if (participantIds && participantIds.length > 0) {
+  if (uniqueParticipantIds.length > 0) {
     try {
-      const invitedUsers = await prisma.user.findMany({
-        where: { id: { in: participantIds } },
-        select: { id: true, name: true, email: true }
-      });
+      for (const userId of uniqueParticipantIds) {
+        if (userId === session.user.id) continue;
 
-      const { sendEmail } = await import("@/lib/mail");
-      const appUrl = process.env.NEXTAUTH_URL || "http://localhost:3000";
-
-      for (const user of invitedUsers) {
-        await createNotification(
-          user.id,
-          `Приглашение на совещание «${title}» на ${chitaFormattedTime} (Чита).`,
-          `/app/calendar`
-        );
-
-        if (user.email) {
-          const emailSubject = `Приглашение на встречу: ${title} | Чита`;
-          const emailHtml = `
-            <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 16px; background-color: #ffffff;">
-              <h2 style="color: #2563eb; margin-top: 0;">📅 Приглашение на встречу штата</h2>
-              <p style="font-size: 14px;">Здравствуйте, <strong>${user.name}</strong>!</p>
-              <p style="font-size: 14px; line-height: 1.6;">Вас пригласили принять участие в совещании:</p>
-              <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
-                <tr>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Тема встречи:</td>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #0f172a;">${title}</td>
-                </tr>
-                <tr>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Дата и время:</td>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #2563eb;">${chitaFormattedTime} (Чита, UTC+9)</td>
-                </tr>
-                ${description ? `
-                <tr>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Повестка:</td>
-                  <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9; color: #334155;">${description}</td>
-                </tr>` : ""}
-              </table>
-              <p style="margin-top: 25px;">
-                <a href="${appUrl}/app/calendar" style="background-color: #2563eb; color: white; padding: 12px 24px; text-decoration: none; border-radius: 10px; font-weight: bold; display: inline-block;">Открыть в Календаре</a>
-              </p>
-            </div>
-          `;
-          sendEmail(user.email, emailSubject, `Приглашение на встречу: ${title}`, emailHtml).catch((err) => {
-            console.error(`Ошибка при отправке письма приглашенному ${user.name}:`, err);
-          });
-        }
+        const msg = `Приглашение на совещание «${cleanTitle}» на ${chitaFormattedTime} (Чита).`;
+        await notifyUser({
+          userId,
+          text: msg,
+          link: "/app/calendar",
+          emailSubject: `Приглашение на встречу: ${cleanTitle} | Чита`,
+          emailBadge: "Календарь встреч",
+          emailHeading: "Приглашение на встречу",
+          emailBodyHtml: buildMeetingBodyHtml({
+            intro: "Вас пригласили принять участие в совещании:",
+            title: cleanTitle,
+            formattedTime: chitaFormattedTime,
+            description: cleanDescription,
+          }),
+          emailCtaText: "Открыть в Календаре",
+          vkText: `📅 Приглашение на встречу\nТема: ${cleanTitle}\nВремя: ${chitaFormattedTime} (Чита)${
+            cleanDescription ? `\nПовестка: ${cleanDescription}` : ""
+          }\n\n🔗 ${appUrl}/app/calendar`,
+          awaitExternal: false,
+        });
       }
     } catch (err) {
       console.error("Не удалось разослать уведомления приглашенным участникам встречи:", err);
@@ -192,6 +217,9 @@ export async function updateCalendarEvent(input: UpdateEventInput) {
 
   const event = await prisma.calendarEvent.findUnique({
     where: { id },
+    include: {
+      participants: { select: { id: true } },
+    },
   });
 
   if (!event) {
@@ -218,8 +246,8 @@ export async function updateCalendarEvent(input: UpdateEventInput) {
         OR: [
           { type: "BUSY" },
           { type: "GC" },
-          { bookedBy: { role: "EMPLOYEE" } }
-        ]
+          { bookedBy: { role: "EMPLOYEE" } },
+        ],
       },
     });
 
@@ -230,19 +258,57 @@ export async function updateCalendarEvent(input: UpdateEventInput) {
     }
   }
 
+  const cleanTitle = title.trim();
+  const cleanDescription = description ? description.trim() : null;
+  const nextParticipantIds = participantIds
+    ? Array.from(new Set(participantIds))
+    : event.participants.map((p) => p.id);
+
   const updatedEvent = await prisma.calendarEvent.update({
     where: { id },
     data: {
-      title: title.trim(),
+      title: cleanTitle,
       startTime: start,
       endTime: end,
       type,
-      description: description ? description.trim() : null,
-      participants: participantIds ? {
-        set: participantIds.map(userId => ({ id: userId }))
-      } : undefined
+      description: cleanDescription,
+      participants: participantIds
+        ? { set: nextParticipantIds.map((userId) => ({ id: userId })) }
+        : undefined,
     },
   });
+
+  if (type !== "BUSY") {
+    try {
+      const chitaFormattedTime = formatChitaTime(start);
+      const appUrl = getAppUrl();
+      const recipients = new Set<string>([event.bookedById, ...nextParticipantIds]);
+      recipients.delete(session.user.id);
+
+      const msg = `Встреча «${cleanTitle}» обновлена: ${chitaFormattedTime} (Чита).`;
+      for (const userId of recipients) {
+        await notifyUser({
+          userId,
+          text: msg,
+          link: "/app/calendar",
+          emailSubject: `Изменена встреча: ${cleanTitle} | Чита`,
+          emailBadge: "Календарь встреч",
+          emailHeading: "Обновление параметров встречи",
+          emailBodyHtml: buildMeetingBodyHtml({
+            intro: "Время или детали встречи были обновлены:",
+            title: cleanTitle,
+            formattedTime: chitaFormattedTime,
+            description: cleanDescription,
+          }),
+          emailCtaText: "Открыть в Календаре",
+          vkText: `📅 Встреча обновлена\nТема: ${cleanTitle}\nНовое время: ${chitaFormattedTime} (Чита)\n\n🔗 ${appUrl}/app/calendar`,
+          awaitExternal: false,
+        });
+      }
+    } catch (err) {
+      console.error("Ошибка уведомления участников об изменении встречи:", err);
+    }
+  }
 
   revalidatePath("/app/calendar");
   return updatedEvent;
@@ -256,6 +322,9 @@ export async function deleteCalendarEvent(eventId: string) {
 
   const event = await prisma.calendarEvent.findUnique({
     where: { id: eventId },
+    include: {
+      participants: { select: { id: true } },
+    },
   });
 
   if (!event) {
@@ -272,6 +341,34 @@ export async function deleteCalendarEvent(eventId: string) {
   await prisma.calendarEvent.delete({
     where: { id: eventId },
   });
+
+  if (event.type !== "BUSY") {
+    try {
+      const chitaFormattedTime = formatChitaTime(event.startTime);
+      const appUrl = getAppUrl();
+      const recipients = new Set<string>([
+        event.bookedById,
+        ...event.participants.map((p) => p.id),
+      ]);
+      recipients.delete(session.user.id);
+
+      const msg = `Встреча «${event.title}» (${chitaFormattedTime}, Чита) отменена (${session.user.name}).`;
+      for (const userId of recipients) {
+        await notifyUser({
+          userId,
+          text: msg,
+          link: "/app/calendar",
+          emailSubject: `Встреча отменена: ${event.title} | Чита`,
+          emailBadge: "Календарь встреч",
+          emailCtaText: "Открыть Календарь",
+          vkText: `❌ ${msg}\n\n🔗 ${appUrl}/app/calendar`,
+          awaitExternal: false,
+        });
+      }
+    } catch (err) {
+      console.error("Ошибка уведомления участников об отмене встречи:", err);
+    }
+  }
 
   revalidatePath("/app/calendar");
 }

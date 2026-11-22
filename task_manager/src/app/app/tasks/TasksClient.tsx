@@ -164,6 +164,33 @@ export function TasksClient({
     }
   }, [activeTask?.comments?.length]);
 
+  // Heartbeat присутствия в чате задачи для подавления спама в Email/VK
+  useEffect(() => {
+    const taskId = activeTask?.id as string | undefined;
+    if (!taskId) return;
+
+    const sendPresence = (payload: { taskId: string | null; clearTaskId?: string }) => {
+      fetch("/api/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        keepalive: payload.taskId === null,
+      }).catch(() => {});
+    };
+
+    sendPresence({ taskId });
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        sendPresence({ taskId });
+      }
+    }, 7000);
+
+    return () => {
+      clearInterval(interval);
+      sendPresence({ taskId: null, clearTaskId: taskId });
+    };
+  }, [activeTask?.id]);
+
   const updateUrlFilters = (overrides: Record<string, string | number | boolean | null | undefined>) => {
     const params = new URLSearchParams();
     const merged: Record<string, string | number | boolean | null | undefined> = {

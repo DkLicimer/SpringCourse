@@ -5,6 +5,9 @@ import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import { formatChitaDate } from "@/lib/date";
+import { escapeHtml, getAppUrl } from "@/lib/mail";
+import { notifyUser } from "@/lib/notify";
 
 // Проверка прав доступа сотрудника к таблицам в реальном времени
 async function verifyAccess(tableName: string, action: "read" | "write"): Promise<boolean> {
@@ -294,7 +297,7 @@ export async function deleteSocialPassportRow(id: string) {
 }
 
 // =========================================================================
-// 4. ТАБЛИЦА «КОМАНДООБРАЗОВАНИЕ» (ДОБАВЛЕНО РЕДАКТИРОВАНИЕ И РАССЫЛКА)
+// 4. ТАБЛИЦА «КОМАНДООБРАЗОВАНИЕ» (РЕДАКТИРОВАНИЕ И РАССЫЛКА EMAIL + VK)
 // =========================================================================
 
 export async function createTeambuildingRow(formData: FormData) {
@@ -324,7 +327,6 @@ export async function createTeambuildingRow(formData: FormData) {
   revalidatePath("/app/tables/teambuilding");
 }
 
-// ⚡ РЕДАКТИРОВАНИЕ МЕРОПРИЯТИЯ
 export async function updateTeambuildingRow(id: string, formData: FormData) {
   const hasAccess = await verifyAccess("teambuilding", "write");
   if (!hasAccess) throw new Error("У вас нет прав для редактирования данных в этой таблице");
@@ -361,7 +363,7 @@ export async function deleteTeambuildingRow(id: string) {
   revalidatePath("/app/tables/teambuilding");
 }
 
-// ⚡ РАССЫЛКА ОПОВЕЩЕНИЯ НА EMAIL И В ПОРТАЛ ВСЕМ СОТРУДНИКАМ
+// Рассылка оповещения в портал, Email и VK всем сотрудникам
 export async function sendTeambuildingEmailBlast(id: string) {
   const session = await getServerSession(authOptions);
   if (!session) throw new Error("Вы не авторизованы");
@@ -376,71 +378,73 @@ export async function sendTeambuildingEmailBlast(id: string) {
   if (!event) throw new Error("Мероприятие не найдено");
 
   const users = await prisma.user.findMany({
-    select: { id: true, name: true, email: true },
+    select: { id: true },
   });
 
-  const { sendEmail } = await import("@/lib/mail");
-  const { createNotification } = await import("./notifications");
-  const appUrl = process.env.NEXTAUTH_URL || "https://ddm-team.ru";
+  const appUrl = getAppUrl();
+  const eventDateFormatted = formatChitaDate(event.date);
+  const safeName = escapeHtml(event.eventName);
+  const safeDate = escapeHtml(eventDateFormatted);
+  const safeNotes = event.notes ? escapeHtml(event.notes) : "";
 
-  const eventDateFormatted = new Date(event.date).toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  const bodyHtml = `
+    <p style="font-size: 14px; line-height: 1.6; margin-top: 0;">Приглашаем вас принять участие в мероприятии командообразования:</p>
+    <table style="width: 100%; border-collapse: collapse; margin: 15px 0; font-size: 14px;">
+      <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b; width: 150px;">Мероприятие:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #0f172a;">${safeName}</td>
+      </tr>
+      <tr>
+        <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Дата проведения:</td>
+        <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #2563eb;">${safeDate}</td>
+      </tr>
+      ${
+        safeNotes
+          ? `<tr>
+              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Детали / Место:</td>
+              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #0f172a;">${safeNotes}</td>
+            </tr>`
+          : ""
+      }
+    </table>
+  `;
+
+  const vkText = `🎉 Корпоративное мероприятие: «${event.eventName}»\nДата: ${eventDateFormatted}${
+    event.notes ? `\nДетали: ${event.notes}` : ""
+  }\n\n🔗 ${appUrl}/app/tables/teambuilding`;
+
+  let deliveredCount = 0;
+  let failedCount = 0;
 
   for (const user of users) {
-    // Внутреннее уведомление на портале
-    if (user.id !== session.user.id) {
-      await createNotification(
-        user.id,
-        `Корпоративное мероприятие: «${event.eventName}» состоится ${eventDateFormatted}.`,
-        `/app/tables/teambuilding`
-      );
-    }
+    const res = await notifyUser({
+      userId: user.id,
+      text: `Корпоративное мероприятие: «${event.eventName}» состоится ${eventDateFormatted}.`,
+      link: "/app/tables/teambuilding",
+      skipInApp: user.id === session.user.id,
+      emailSubject: `Приглашение на мероприятие: «${event.eventName}» | Командообразование`,
+      emailBadge: "Командообразование",
+      emailBodyHtml: bodyHtml,
+      emailCtaText: "Открыть в портале",
+      vkText,
+      awaitExternal: true,
+    });
 
-    // Email рассылка
-    if (user.email) {
-      const emailHtml = `
-        <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 16px;">
-          <h2 style="color: #2563eb; margin-top: 0;">🎉 Корпоративное мероприятие</h2>
-          <p style="font-size: 15px;">Здравствуйте, <strong>${user.name}</strong>!</p>
-          <p style="font-size: 14px; line-height: 1.6;">Приглашаем вас принять участие в мероприятии командообразования:</p>
-          
-          <table style="width: 100%; border-collapse: collapse; margin: 15px 0; font-size: 14px;">
-            <tr>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Мероприятие:</td>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #0f172a;">${event.eventName}</td>
-            </tr>
-            <tr>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Дата проведения:</td>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-weight: bold; color: #0f172a;">${eventDateFormatted}</td>
-            </tr>
-            ${event.notes ? `
-            <tr>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #64748b;">Детали / Место:</td>
-              <td style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: #0f172a;">${event.notes}</td>
-            </tr>` : ""}
-          </table>
-
-          <p style="margin-top: 25px;">
-            <a href="${appUrl}/app/tables/teambuilding" style="background-color: #2563eb; color: white; padding: 10px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Открыть в портале</a>
-          </p>
-        </div>
-      `;
-
-      sendEmail(
-        user.email,
-        `Приглашение на мероприятие: «${event.eventName}» | Командообразование`,
-        `Приглашение на мероприятие: ${event.eventName} (${eventDateFormatted})`,
-        emailHtml
-      ).catch((err) => {
-        console.error(`Ошибка отправки письма ${user.name}:`, err);
-      });
+    if (res.emailResult?.ok || res.vkResult?.ok) {
+      deliveredCount++;
+    } else if (
+      (res.emailResult && !res.emailResult.skipped && !res.emailResult.ok) ||
+      (res.vkResult && !res.vkResult.skipped && !res.vkResult.ok)
+    ) {
+      failedCount++;
     }
   }
 
-  return { success: true };
+  if (deliveredCount === 0 && failedCount > 0) {
+    throw new Error("Не удалось доставить оповещение. Проверьте настройки SMTP и VK в .env.");
+  }
+
+  return { success: true, deliveredCount, failedCount };
 }
 
 // =========================================================================

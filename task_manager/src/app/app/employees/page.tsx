@@ -13,7 +13,6 @@ export default async function EmployeesPage() {
     redirect("/app");
   }
 
-  // ⚡ Загружаем пользователей с новыми полями обязанностей (Пункт 8)
   const users = await prisma.user.findMany({
     orderBy: { createdAt: "desc" },
     select: {
@@ -23,6 +22,12 @@ export default async function EmployeesPage() {
       initials: true,
       role: true,
       department: true,
+      isAssignable: true,
+      vkUserId: true,
+      vkLinkCode: true,
+      vkLinkCodeExpiresAt: true,
+      notifyEmail: true,
+      notifyVk: true,
       reportingPeriodType: true,
       periodStartDate: true,
       periodEndDate: true,
@@ -30,21 +35,28 @@ export default async function EmployeesPage() {
       extraDuties: true,
       orderDuties: true,
       tableAccesses: true,
-    }
+    },
   });
+
+  const envGroupUrl = process.env.VK_GROUP_URL?.trim();
+  const envGroupId = process.env.VK_GROUP_ID?.trim();
+  const vkGroupUrl = envGroupUrl || (envGroupId ? `https://vk.com/club${envGroupId}` : "");
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex justify-between items-center">
         <div>
           <h2 className="text-2xl font-bold text-slate-800">Управление сотрудниками</h2>
-          <p className="text-slate-500 text-sm">Создание сотрудников, распределение обязанностей и прав на таблицы</p>
+          <p className="text-slate-500 text-sm">
+            Создание сотрудников, распределение обязанностей, прав на таблицы и настройка уведомлений (Email / VK)
+          </p>
         </div>
       </div>
 
-      <EmployeesClient 
-        initialUsers={JSON.parse(JSON.stringify(users))} 
-        currentUserId={session.user.id} 
+      <EmployeesClient
+        initialUsers={JSON.parse(JSON.stringify(users))}
+        currentUserId={session.user.id}
+        vkGroupUrl={vkGroupUrl}
       />
     </div>
   );

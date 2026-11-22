@@ -2,17 +2,25 @@
 "use client";
 
 import React, { useState, useTransition, useMemo } from "react";
-import { createEmployee, deleteEmployee, updateEmployee } from "@/server/actions/users";
-import { 
-  UserPlus, 
-  Shield, 
-  X, 
-  Search, 
-  Trash2, 
-  Pencil, 
-  CalendarRange, 
-  Eye, 
-  EyeOff, 
+import {
+  createEmployee,
+  deleteEmployee,
+  updateEmployee,
+  generateVkLinkCode,
+  unlinkUserVk,
+  updateUserNotificationChannels,
+  sendTestNotificationToUser,
+} from "@/server/actions/users";
+import {
+  UserPlus,
+  Shield,
+  X,
+  Search,
+  Trash2,
+  Pencil,
+  CalendarRange,
+  Eye,
+  EyeOff,
   Briefcase,
   AlertTriangle,
   Clock,
@@ -20,7 +28,16 @@ import {
   Layers,
   ListTodo,
   UserCheck,
-  UserX
+  UserX,
+  Bell,
+  Mail,
+  MessageSquare,
+  Copy,
+  Link2,
+  Send,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -37,7 +54,12 @@ type UserWithAccess = {
   initials: string;
   role: string;
   department?: string | null;
-  isAssignable?: boolean; // Флаг: true = выдавать задачи, false = только учет
+  isAssignable?: boolean;
+  vkUserId?: string | null;
+  vkLinkCode?: string | null;
+  vkLinkCodeExpiresAt?: string | null;
+  notifyEmail?: boolean;
+  notifyVk?: boolean;
   reportingPeriodType?: string;
   periodStartDate?: string | null;
   periodEndDate?: string | null;
@@ -50,6 +72,7 @@ type UserWithAccess = {
 interface EmployeesClientProps {
   initialUsers: UserWithAccess[];
   currentUserId: string;
+  vkGroupUrl?: string;
 }
 
 function getEmployeePeriodStatus(
@@ -64,12 +87,12 @@ function getEmployeePeriodStatus(
   if (type === "CUSTOM") {
     typeLabel = "Индивидуальный";
     if (!endDateStr) {
-      return { 
-        status: "EXPIRED", 
-        daysLeft: 0, 
-        label: "Срок не задан!", 
+      return {
+        status: "EXPIRED",
+        daysLeft: 0,
+        label: "Срок не задан!",
         textClass: "text-rose-700",
-        badgeClass: "bg-rose-100 text-rose-800 border-rose-300 animate-pulse font-black"
+        badgeClass: "bg-rose-100 text-rose-800 border-rose-300 animate-pulse font-black",
       };
     }
     endDate = new Date(endDateStr);
@@ -92,7 +115,7 @@ function getEmployeePeriodStatus(
       daysLeft,
       label: "Срок вышел!",
       textClass: "text-rose-700 font-bold",
-      badgeClass: "bg-rose-100 text-rose-800 border-rose-300 animate-pulse font-black"
+      badgeClass: "bg-rose-100 text-rose-800 border-rose-300 animate-pulse font-black",
     };
   }
 
@@ -102,7 +125,7 @@ function getEmployeePeriodStatus(
       daysLeft,
       label: `Ост. ${daysLeft} дн.`,
       textClass: "text-amber-700 font-bold",
-      badgeClass: "bg-amber-100 text-amber-800 border-amber-300 font-bold"
+      badgeClass: "bg-amber-100 text-amber-800 border-amber-300 font-bold",
     };
   }
 
@@ -111,7 +134,7 @@ function getEmployeePeriodStatus(
     daysLeft,
     label: typeLabel,
     textClass: "text-slate-600",
-    badgeClass: "bg-slate-100 text-slate-700 border-slate-200 font-semibold"
+    badgeClass: "bg-slate-100 text-slate-700 border-slate-200 font-semibold",
   };
 }
 
@@ -120,7 +143,17 @@ function countDutyItems(text?: string | null): number {
   return text.split("\n").filter((line) => line.trim().length > 0).length;
 }
 
-export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClientProps) {
+function isLinkCodeActive(code?: string | null, expiresAt?: string | null): boolean {
+  if (!code) return false;
+  if (!expiresAt) return true;
+  return new Date(expiresAt).getTime() > Date.now();
+}
+
+export function EmployeesClient({
+  initialUsers,
+  currentUserId,
+  vkGroupUrl = "",
+}: EmployeesClientProps) {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -128,8 +161,16 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
+  const [toast, setToast] = useState<{ message: string; type: "success" | "error" | "info" } | null>(null);
+  const showToast = (message: string, type: "success" | "error" | "info" = "success") => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 5000);
+  };
+
   const [editingUser, setEditingUser] = useState<UserWithAccess | null>(null);
   const [viewingDutiesUser, setViewingDutiesUser] = useState<UserWithAccess | null>(null);
+  const [notifyModalUser, setNotifyModalUser] = useState<UserWithAccess | null>(null);
+  const [notifyTestResult, setNotifyTestResult] = useState<{ emailStatus: string; vkStatus: string } | null>(null);
 
   const [reportingPeriodType, setReportingPeriodType] = useState("MONTH");
   const [periodStartDate, setPeriodStartDate] = useState("");
@@ -139,8 +180,10 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
   const [showPassword, setShowPassword] = useState(false);
   const [passwordValue, setPasswordValue] = useState("");
 
-  // Флаг: выдавать ли задачи (isAssignable)
+  // Флаг: выдавать ли задачи (isAssignable) и каналы уведомлений
   const [isAssignable, setIsAssignable] = useState(true);
+  const [notifyEmail, setNotifyEmail] = useState(true);
+  const [notifyVk, setNotifyVk] = useState(true);
 
   // Обязанности сотрудника
   const [mainDuties, setMainDuties] = useState("");
@@ -201,7 +244,9 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
     setDepartment("");
     setShowPassword(false);
     setPasswordValue("");
-    setIsAssignable(true); // По умолчанию участвует в задачах
+    setIsAssignable(true);
+    setNotifyEmail(true);
+    setNotifyVk(true);
     setMainDuties("");
     setExtraDuties("");
     setOrderDuties("");
@@ -230,16 +275,18 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
     setShowPassword(false);
     setPasswordValue("");
     setIsAssignable(user.isAssignable ?? true);
+    setNotifyEmail(user.notifyEmail ?? true);
+    setNotifyVk(user.notifyVk ?? true);
 
     setMainDuties(user.mainDuties || "");
     setExtraDuties(user.extraDuties || "");
     setOrderDuties(user.orderDuties || "");
 
-    const social = user.tableAccesses.find(a => a.tableName === "social_passport");
-    const team = user.tableAccesses.find(a => a.tableName === "teambuilding");
-    const content = user.tableAccesses.find(a => a.tableName === "content_plan");
-    const post = user.tableAccesses.find(a => a.tableName === "post_request");
-    const info = user.tableAccesses.find(a => a.tableName === "info_space");
+    const social = user.tableAccesses.find((a) => a.tableName === "social_passport");
+    const team = user.tableAccesses.find((a) => a.tableName === "teambuilding");
+    const content = user.tableAccesses.find((a) => a.tableName === "content_plan");
+    const post = user.tableAccesses.find((a) => a.tableName === "post_request");
+    const info = user.tableAccesses.find((a) => a.tableName === "info_space");
 
     setAccess({
       canReadSocial: social?.canRead || false,
@@ -254,6 +301,96 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
       canWriteInfo: info?.canWrite || false,
     });
     setIsOpen(true);
+  };
+
+  const openNotifyModal = (user: UserWithAccess) => {
+    setNotifyTestResult(null);
+    setNotifyModalUser(user);
+  };
+
+  const handleGenerateVkCode = async (userId: string) => {
+    startTransition(async () => {
+      try {
+        const res = await generateVkLinkCode(userId);
+        setNotifyModalUser((prev) =>
+          prev && prev.id === userId
+            ? { ...prev, vkLinkCode: res.code, vkLinkCodeExpiresAt: res.expiresAt }
+            : prev
+        );
+        showToast(`Код привязки ВК создан: ${res.code}`, "success");
+        router.refresh();
+      } catch (err: any) {
+        showToast(err.message || "Ошибка генерации кода", "error");
+      }
+    });
+  };
+
+  const handleCopyVkInstruction = (user: UserWithAccess) => {
+    if (!user.vkLinkCode) return;
+    const groupHint = vkGroupUrl ? vkGroupUrl : "сообщество Task Manager ВКонтакте";
+    const text = `Здравствуйте, ${user.name}! Для получения уведомлений из Task Manager (ddm-team.ru) во ВКонтакте откройте ${groupHint}, нажмите «Написать сообщение» и отправьте код:\n${user.vkLinkCode}`;
+    if (navigator?.clipboard) {
+      navigator.clipboard.writeText(text);
+      showToast("Инструкция с кодом скопирована в буфер обмена!", "info");
+    }
+  };
+
+  const handleUnlinkVk = async (user: UserWithAccess) => {
+    if (!window.confirm(`Отвязать аккаунт ВКонтакте у пользователя ${user.name}?`)) return;
+    startTransition(async () => {
+      try {
+        await unlinkUserVk(user.id);
+        setNotifyModalUser((prev) =>
+          prev && prev.id === user.id
+            ? { ...prev, vkUserId: null, vkLinkCode: null, vkLinkCodeExpiresAt: null }
+            : prev
+        );
+        showToast("Аккаунт ВКонтакте отвязан", "info");
+        router.refresh();
+      } catch (err: any) {
+        showToast(err.message || "Ошибка отвязки ВК", "error");
+      }
+    });
+  };
+
+  const handleChannelToggle = async (
+    user: UserWithAccess,
+    nextEmail: boolean,
+    nextVk: boolean
+  ) => {
+    startTransition(async () => {
+      try {
+        await updateUserNotificationChannels(user.id, {
+          notifyEmail: nextEmail,
+          notifyVk: nextVk,
+        });
+        setNotifyModalUser((prev) =>
+          prev && prev.id === user.id
+            ? { ...prev, notifyEmail: nextEmail, notifyVk: nextVk }
+            : prev
+        );
+        showToast("Настройки каналов сохранены", "success");
+        router.refresh();
+      } catch (err: any) {
+        showToast(err.message || "Ошибка сохранения каналов", "error");
+      }
+    });
+  };
+
+  const handleSendTestNotification = async (userId: string) => {
+    setNotifyTestResult(null);
+    startTransition(async () => {
+      try {
+        const res = await sendTestNotificationToUser(userId);
+        setNotifyTestResult({ emailStatus: res.emailStatus, vkStatus: res.vkStatus });
+        showToast(
+          res.ok ? "Тестовое уведомление отправлено!" : "Доставка не выполнена — проверьте статусы",
+          res.ok ? "success" : "error"
+        );
+      } catch (err: any) {
+        showToast(err.message || "Ошибка тестовой отправки", "error");
+      }
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -278,8 +415,9 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
     formData.append("initials", initials);
     formData.append("department", department);
 
-    // Флаг выдачи задач
     formData.append("isAssignable", String(isAssignable));
+    formData.append("notifyEmail", String(notifyEmail));
+    formData.append("notifyVk", String(notifyVk));
 
     formData.append("mainDuties", mainDuties);
     formData.append("extraDuties", extraDuties);
@@ -325,8 +463,68 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
     return <span className="text-[10px] bg-slate-100 text-slate-400 px-2 py-0.5 rounded-full font-bold uppercase">Нет</span>;
   };
 
+  const renderVkStatusButton = (user: UserWithAccess) => {
+    const hasVk = Boolean(user.vkUserId);
+    const hasActiveCode = !hasVk && isLinkCodeActive(user.vkLinkCode, user.vkLinkCodeExpiresAt);
+    const emailOn = user.notifyEmail ?? true;
+    const vkOn = user.notifyVk ?? true;
+
+    return (
+      <button
+        type="button"
+        onClick={() => openNotifyModal(user)}
+        className="inline-flex flex-col items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50 hover:border-blue-200 transition-all cursor-pointer"
+        title="Настроить уведомления и привязку ВКонтакте"
+      >
+        <div className="flex items-center gap-1">
+          {hasVk ? (
+            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+              <MessageSquare className="h-2.5 w-2.5" /> VK ✓
+            </span>
+          ) : hasActiveCode ? (
+            <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-bold flex items-center gap-1">
+              <KeyRound className="h-2.5 w-2.5" /> {user.vkLinkCode}
+            </span>
+          ) : (
+            <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full font-semibold">
+              VK не привязан
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 text-[9px] text-slate-500 font-semibold">
+          <span className={emailOn ? "text-blue-600" : "line-through text-slate-400"}>Email</span>
+          <span>•</span>
+          <span className={vkOn && hasVk ? "text-emerald-600" : vkOn ? "text-slate-600" : "line-through text-slate-400"}>
+            VK
+          </span>
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div className="space-y-4">
+      {/* Toast уведомления */}
+      {toast && (
+        <div
+          className={`fixed bottom-6 left-6 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl shadow-2xl border text-xs font-semibold animate-slide-up ${
+            toast.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : toast.type === "error"
+              ? "bg-rose-50 border-rose-200 text-rose-800"
+              : "bg-blue-50 border-blue-200 text-blue-800"
+          }`}
+        >
+          {toast.type === "success" && <CheckCircle2 className="h-4.5 w-4.5 text-emerald-600 shrink-0" />}
+          {toast.type === "error" && <AlertCircle className="h-4.5 w-4.5 text-rose-600 shrink-0" />}
+          {toast.type === "info" && <Bell className="h-4.5 w-4.5 text-blue-600 shrink-0" />}
+          <span>{toast.message}</span>
+          <button onClick={() => setToast(null)} className="ml-2 text-slate-400 hover:text-slate-600 cursor-pointer">
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
       {/* Баннер руководителя об истекших периодах */}
       {urgentUsers.length > 0 && (
         <div className="bg-gradient-to-r from-rose-50 via-amber-50 to-orange-50 border-2 border-rose-300 rounded-2xl p-4 shadow-sm animate-fade-in space-y-3">
@@ -419,6 +617,9 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                 Сотрудник (ФИО)
               </th>
               <th className="px-3 py-3 text-center font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap">
+                Уведомления / VK
+              </th>
+              <th className="px-3 py-3 text-center font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap">
                 Статус в пуле задач
               </th>
               <th className="px-3 py-3 text-center font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap">
@@ -445,8 +646,8 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
               const extraCount = countDutyItems(user.extraDuties);
               const orderCount = countDutyItems(user.orderDuties);
               const totalDuties = mainCount + extraCount + orderCount;
-              
-              const isAssignable = user.isAssignable ?? true;
+
+              const isAssignableVal = user.isAssignable ?? true;
 
               return (
                 <tr key={user.id} className="hover:bg-slate-50/50 transition-colors">
@@ -467,13 +668,18 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                     </div>
                   </td>
 
+                  {/* Колонка уведомлений и привязки VK */}
+                  <td className="px-3 py-3 whitespace-nowrap text-center">
+                    {renderVkStatusButton(user)}
+                  </td>
+
                   {/* Бейдж статуса в пуле задач */}
                   <td className="px-3 py-3 whitespace-nowrap text-center">
                     {user.role === "ADMIN" ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-purple-100 text-purple-800">
                         Администратор
                       </span>
-                    ) : isAssignable ? (
+                    ) : isAssignableVal ? (
                       <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
                         <UserCheck className="h-3 w-3 text-emerald-600" /> Исполнитель
                       </span>
@@ -503,7 +709,7 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                       </button>
                     )}
                   </td>
-                  
+
                   {/* Вывод сигнала срока отчетного периода */}
                   <td className="px-3 py-3 whitespace-nowrap text-slate-600">
                     {user.role === "ADMIN" ? (
@@ -543,6 +749,13 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                   <td className="px-4 py-3 whitespace-nowrap text-right text-xs">
                     <div className="flex items-center justify-end gap-1">
                       <button
+                        onClick={() => openNotifyModal(user)}
+                        className="text-blue-600 hover:text-blue-800 p-1.5 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                        title="Уведомления и привязка ВК"
+                      >
+                        <Bell className="h-3.5 w-3.5" />
+                      </button>
+                      <button
                         onClick={() => openEditModal(user)}
                         className="text-slate-500 hover:text-slate-800 p-1.5 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                         title="Редактировать сотрудника"
@@ -578,7 +791,7 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
           </div>
         ) : (
           filteredUsers.map((user) => {
-            const isAssignable = user.isAssignable ?? true;
+            const isAssignableVal = user.isAssignable ?? true;
             return (
               <div key={user.id} className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
                 <div className="flex justify-between items-start border-b border-slate-100 pb-2.5">
@@ -598,7 +811,7 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-purple-100 text-purple-800">
                         Админ
                       </span>
-                    ) : isAssignable ? (
+                    ) : isAssignableVal ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-emerald-100 text-emerald-800">
                         Исполнитель
                       </span>
@@ -610,28 +823,263 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                   </div>
                 </div>
 
-                <div className="flex justify-end gap-1.5 pt-2 border-t border-slate-100">
-                  <button
-                    onClick={() => openEditModal(user)}
-                    className="text-slate-500 hover:text-slate-800 p-1.5 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                  {user.id !== currentUserId && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  {renderVkStatusButton(user)}
+
+                  <div className="flex justify-end gap-1.5">
                     <button
-                      onClick={() => handleDelete(user.id, user.name)}
-                      disabled={isPending}
-                      className="text-red-500 hover:text-red-700 p-1.5 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                      onClick={() => openEditModal(user)}
+                      className="text-slate-500 hover:text-slate-800 p-1.5 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Pencil className="h-4 w-4" />
                     </button>
-                  )}
+                    {user.id !== currentUserId && (
+                      <button
+                        onClick={() => handleDelete(user.id, user.name)}
+                        disabled={isPending}
+                        className="text-red-500 hover:text-red-700 p-1.5 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* МОДАЛЬНОЕ ОКНО: УВЕДОМЛЕНИЯ И ПРИВЯЗКА ВКОНТАКТЕ */}
+      {notifyModalUser && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-fade-in">
+          <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex justify-between items-center px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <div className="flex items-center gap-2.5">
+                <Bell className="h-5 w-5 text-blue-600" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 leading-tight">
+                    Уведомления и привязка ВК
+                  </h3>
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    {notifyModalUser.name}
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={() => setNotifyModalUser(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 overflow-y-auto text-xs">
+              {/* Каналы доставки */}
+              <div className="space-y-2.5">
+                <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                  Активные каналы доставки
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                    <div className="flex items-center gap-2">
+                      <Mail className="h-4 w-4 text-blue-600 shrink-0" />
+                      <div>
+                        <div className="font-bold text-slate-800">Email</div>
+                        <div className="text-[10px] text-slate-500 truncate max-w-[140px]">
+                          {notifyModalUser.email}
+                        </div>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyModalUser.notifyEmail ?? true}
+                      disabled={isPending}
+                      onChange={(e) =>
+                        handleChannelToggle(
+                          notifyModalUser,
+                          e.target.checked,
+                          notifyModalUser.notifyVk ?? true
+                        )
+                      }
+                      className="h-4.5 w-4.5 text-blue-600 rounded border-slate-300 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                    <div className="flex items-center gap-2">
+                      <MessageSquare className="h-4 w-4 text-emerald-600 shrink-0" />
+                      <div>
+                        <div className="font-bold text-slate-800">ВКонтакте</div>
+                        <div className="text-[10px] text-slate-500">
+                          {notifyModalUser.vkUserId
+                            ? `ID: ${notifyModalUser.vkUserId}`
+                            : "Ожидает привязки"}
+                        </div>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={notifyModalUser.notifyVk ?? true}
+                      disabled={isPending}
+                      onChange={(e) =>
+                        handleChannelToggle(
+                          notifyModalUser,
+                          notifyModalUser.notifyEmail ?? true,
+                          e.target.checked
+                        )
+                      }
+                      className="h-4.5 w-4.5 text-emerald-600 rounded border-slate-300 cursor-pointer"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Привязка ВКонтакте */}
+              <div className="p-4 bg-blue-50/50 border border-blue-200 rounded-2xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Link2 className="h-4 w-4 text-blue-600" />
+                    Привязка аккаунта ВКонтакте
+                  </span>
+                  {notifyModalUser.vkUserId ? (
+                    <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px]">
+                      Привязан (ID {notifyModalUser.vkUserId})
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 bg-slate-200 text-slate-700 rounded-full font-bold text-[10px]">
+                      Не привязан
+                    </span>
+                  )}
+                </div>
+
+                {notifyModalUser.vkUserId ? (
+                  <div className="space-y-2.5">
+                    <p className="text-slate-600 leading-relaxed">
+                      Сотрудник получает уведомления в личные сообщения от бота сообщества ВК.
+                      Если он сменил страницу ВКонтакте, отвяжите старый профиль и выдайте новый код.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleUnlinkVk(notifyModalUser)}
+                      className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold transition-colors cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Отвязать ВКонтакте
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-slate-600 leading-relaxed">
+                      Выдайте сотруднику одноразовый код — он должен отправить его в сообщения{" "}
+                      {vkGroupUrl ? (
+                        <a
+                          href={vkGroupUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-blue-600 font-bold underline"
+                        >
+                          сообщества ВКонтакте
+                        </a>
+                      ) : (
+                        <strong>вашего сообщества ВКонтакте</strong>
+                      )}
+                      . Код действует 24 часа.
+                    </p>
+
+                    {isLinkCodeActive(notifyModalUser.vkLinkCode, notifyModalUser.vkLinkCodeExpiresAt) && (
+                      <div className="p-3 bg-white border border-blue-200 rounded-xl flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-[10px] text-slate-400 font-bold uppercase">
+                            Активный код привязки
+                          </div>
+                          <div className="text-lg font-black tracking-widest text-blue-700 select-all">
+                            {notifyModalUser.vkLinkCode}
+                          </div>
+                          {notifyModalUser.vkLinkCodeExpiresAt && (
+                            <div className="text-[10px] text-slate-400">
+                              Действует до:{" "}
+                              {new Date(notifyModalUser.vkLinkCodeExpiresAt).toLocaleString("ru-RU", {
+                                timeZone: "Asia/Chita",
+                                day: "2-digit",
+                                month: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}{" "}
+                              (Чита)
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyVkInstruction(notifyModalUser)}
+                          className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Copy className="h-3.5 w-3.5" /> Копировать инструкцию
+                        </button>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => handleGenerateVkCode(notifyModalUser.id)}
+                      className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition-colors shadow-xs cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      {isLinkCodeActive(notifyModalUser.vkLinkCode, notifyModalUser.vkLinkCodeExpiresAt)
+                        ? "Перегенерировать код привязки"
+                        : "Выдать код привязки (24 часа)"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Тестовая отправка */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-800">Проверка доставки</div>
+                    <div className="text-[11px] text-slate-500">
+                      Отправит тестовое уведомление в подключённые каналы
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={() => handleSendTestNotification(notifyModalUser.id)}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" /> Отправить тест
+                  </button>
+                </div>
+
+                {notifyTestResult && (
+                  <div className="p-2.5 bg-white border border-slate-200 rounded-xl space-y-1 text-[11px]">
+                    <div>
+                      <strong>Email:</strong> {notifyTestResult.emailStatus}
+                    </div>
+                    <div>
+                      <strong>ВКонтакте:</strong> {notifyTestResult.vkStatus}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setNotifyModalUser(null)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* МОДАЛЬНОЕ ОКНО СОЗДАНИЯ / РЕДАКТИРОВАНИЯ */}
       {isOpen && (
@@ -728,7 +1176,7 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                   </div>
                 </div>
 
-                {/* ⚡ ТУМБЛЕР: УЧАСТИЕ В ВЫДАЧЕ ЗАДАЧ (ПУНКТ 4) */}
+                {/* ТУМБЛЕР: УЧАСТИЕ В ВЫДАЧЕ ЗАДАЧ */}
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between gap-3">
                   <div className="space-y-0.5">
                     <label className="text-xs font-bold text-slate-800 block cursor-pointer" htmlFor="isAssignableCheck">
@@ -745,6 +1193,39 @@ export function EmployeesClient({ initialUsers, currentUserId }: EmployeesClient
                     onChange={(e) => setIsAssignable(e.target.checked)}
                     className="h-5 w-5 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer shrink-0"
                   />
+                </div>
+              </div>
+
+              {/* КАНАЛЫ УВЕДОМЛЕНИЙ */}
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <Bell className="h-4 w-4 text-blue-600" />
+                    Каналы уведомлений
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    Код привязки ВКонтакте выдаётся кнопкой колокольчика в таблице сотрудников
+                  </div>
+                </div>
+                <div className="flex items-center gap-4 text-xs font-semibold text-slate-700">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifyEmail}
+                      onChange={(e) => setNotifyEmail(e.target.checked)}
+                      className="h-4 w-4 text-blue-600 rounded border-slate-300 cursor-pointer"
+                    />
+                    <span>Email</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifyVk}
+                      onChange={(e) => setNotifyVk(e.target.checked)}
+                      className="h-4 w-4 text-emerald-600 rounded border-slate-300 cursor-pointer"
+                    />
+                    <span>ВКонтакте</span>
+                  </label>
                 </div>
               </div>
 

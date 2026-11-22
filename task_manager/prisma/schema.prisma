@@ -51,6 +51,13 @@ model User {
   extraDuties         String?            @default("") // Дополнительные обязанности
   orderDuties         String?            @default("") // Поручения
 
+  // Уведомления и привязка ВКонтакте
+  vkUserId            String?            @unique
+  vkLinkCode          String?            @unique
+  vkLinkCodeExpiresAt DateTime?
+  notifyEmail         Boolean            @default(true)
+  notifyVk            Boolean            @default(true)
+
   // Связи
   assignments         TaskAssignment[]   // Задачи, в которых пользователь участвует
   createdTasks        Task[]             @relation("CreatedBy")
@@ -329,13 +336,13 @@ model SocialPassport {
 
 // Командообразование
 model Teambuilding {
-  id               String   @id @default(uuid())
-  eventName        String
-  date             DateTime
-  budget           Float    @default(0.0)
-  participantsCount Int     @default(0)
-  notes            String?
-  createdAt        DateTime @default(now())
+  id                String   @id @default(uuid())
+  eventName         String
+  date              DateTime
+  budget            Float    @default(0.0)
+  participantsCount Int      @default(0)
+  notes             String?
+  createdAt         DateTime @default(now())
 }
 
 // Права доступа к таблицам
@@ -389,6 +396,7 @@ model Notification {
   userId    String
   text      String
   isRead    Boolean  @default(false)
-  link      String?  
+  link      String?
+  dedupKey  String?  @unique
   createdAt DateTime @default(now())
 }

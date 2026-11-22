@@ -5,8 +5,9 @@ import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
-import { createNotification } from "./notifications";
 import { formatChitaDate, parseChitaEndOfDay } from "@/lib/date";
+import { escapeHtml, getAppUrl } from "@/lib/mail";
+import { notifyUser } from "@/lib/notify";
 
 export async function generateProtocolNumber(): Promise<string> {
   const now = new Date();
@@ -80,12 +81,13 @@ export async function saveMeetingProtocol(input: SaveProtocolInput) {
   const mDate = meetingDate ? new Date(meetingDate) : new Date();
   const sTime = startTime ? new Date(startTime) : new Date();
   const eTime = endTime ? new Date(endTime) : new Date();
+  const cleanTitle = title.trim();
 
   const createdProtocol = await prisma.$transaction(async (tx) => {
     const protocol = await tx.meetingProtocol.create({
       data: {
         protocolNumber,
-        title: title.trim(),
+        title: cleanTitle,
         meetingDate: mDate,
         startTime: sTime,
         endTime: eTime,
@@ -97,9 +99,10 @@ export async function saveMeetingProtocol(input: SaveProtocolInput) {
         discussionText: discussionText ? discussionText.trim() : null,
         decisionsText: decisionsText ? decisionsText.trim() : null,
         status,
-        attendees: attendeeIds && attendeeIds.length > 0 ? {
-          connect: attendeeIds.map((id) => ({ id })),
-        } : undefined,
+        attendees:
+          attendeeIds && attendeeIds.length > 0
+            ? { connect: attendeeIds.map((id) => ({ id })) }
+            : undefined,
       },
     });
 
@@ -115,7 +118,9 @@ export async function saveMeetingProtocol(input: SaveProtocolInput) {
       const newTask = await tx.task.create({
         data: {
           title: draft.title.trim(),
-          description: draft.description ? draft.description.trim() : `Поручение по итогам совещания № ${protocolNumber}`,
+          description: draft.description
+            ? draft.description.trim()
+            : `Поручение по итогам совещания № ${protocolNumber}`,
           deadline: taskDeadline,
           isPriority: draft.isPriority || false,
           intermediateControl: draft.intermediateControl || false,
@@ -143,14 +148,25 @@ export async function saveMeetingProtocol(input: SaveProtocolInput) {
   });
 
   try {
-    const notifyUserIds = Array.from(new Set([...attendeeIds, ...tasksToCreate.flatMap((t) => t.assigneeIds)]));
+    const appUrl = getAppUrl();
+    const notifyUserIds = Array.from(
+      new Set([...attendeeIds, ...tasksToCreate.flatMap((t) => t.assigneeIds)])
+    );
+
+    const messageText = `Опубликован утвержденный протокол совещания № ${protocolNumber}: «${cleanTitle}».`;
+
     for (const uId of notifyUserIds) {
       if (uId !== session.user.id) {
-        await createNotification(
-          uId,
-          `Опубликован утвержденный протокол совещания № ${protocolNumber}: «${title}». Вам назначены поручения.`,
-          `/app/protocols/${createdProtocol.id}`
-        );
+        await notifyUser({
+          userId: uId,
+          text: messageText,
+          link: `/app/protocols/${createdProtocol.id}`,
+          emailSubject: `Протокол совещания ${protocolNumber}: «${cleanTitle}»`,
+          emailBadge: "Протоколы совещаний",
+          emailCtaText: "Открыть протокол на портале",
+          vkText: `📄 ${messageText}\n\n🔗 ${appUrl}/app/protocols/${createdProtocol.id}`,
+          awaitExternal: false,
+        });
       }
     }
   } catch (err) {
@@ -184,7 +200,9 @@ export async function sendProtocolEmailBlast(protocolId: string) {
     include: {
       chairman: true,
       secretary: true,
-      attendees: true,
+      attendees: {
+        select: { id: true, name: true, email: true },
+      },
       tasks: {
         include: {
           assignments: {
@@ -196,35 +214,59 @@ export async function sendProtocolEmailBlast(protocolId: string) {
   });
 
   if (!protocol) throw new Error("Протокол не найден");
-
-  const { sendEmail } = await import("@/lib/mail");
-  const appUrl = process.env.NEXTAUTH_URL || "https://ddm-team.ru";
-
-  const recipients = protocol.attendees.map((a) => a.email).filter(Boolean);
-
-  for (const email of recipients) {
-    const emailHtml = `
-      <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 650px; border: 1px solid #e2e8f0; border-radius: 12px;">
-        <h2 style="color: #2563eb; margin-bottom: 8px;">Протокол совещания ${protocol.protocolNumber}</h2>
-        <p style="font-size: 15px; font-weight: bold; margin-top: 0;">Тема: ${protocol.title}</p>
-        <p style="font-size: 13px; color: #64748b;">Дата проведения: ${formatChitaDate(protocol.meetingDate)}</p>
-        
-        <div style="margin: 20px 0; padding: 15px; background-color: #f8fafc; border-left: 4px solid #3b82f6; border-radius: 6px;">
-          <h4 style="margin: 0 0 8px 0; color: #0f172a;">Решения / Постановили:</h4>
-          <p style="font-size: 13px; margin: 0; line-height: 1.5; white-space: pre-line;">${protocol.decisionsText || "Не указаны"}</p>
-        </div>
-
-        <p style="margin-top: 25px;">
-          <a href="${appUrl}/app/protocols/${protocol.id}" style="background-color: #2563eb; color: white; padding: 10px 20px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">Открыть полный протокол на портале</a>
-        </p>
-      </div>
-    `;
-
-    await sendEmail(
-      email,
-      `Протокол совещания ${protocol.protocolNumber} | «${protocol.title}»`,
-      `Протокол совещания ${protocol.protocolNumber}: ${protocol.title}`,
-      emailHtml
-    );
+  if (protocol.attendees.length === 0) {
+    throw new Error("В протоколе не указаны участники для рассылки");
   }
+
+  const appUrl = getAppUrl();
+  const formattedDate = formatChitaDate(protocol.meetingDate);
+  const safeNumber = escapeHtml(protocol.protocolNumber);
+  const safeTitle = escapeHtml(protocol.title);
+  const safeDate = escapeHtml(formattedDate);
+  const safeDecisions = escapeHtml(protocol.decisionsText || "Не указаны");
+
+  const bodyHtml = `
+    <p style="font-size: 14px; font-weight: bold; margin-top: 0; color: #0f172a;">Протокол совещания ${safeNumber}</p>
+    <p style="font-size: 14px; margin: 4px 0;"><strong>Тема:</strong> ${safeTitle}</p>
+    <p style="font-size: 13px; color: #64748b; margin: 4px 0 16px 0;">Дата проведения: ${safeDate}</p>
+    <div style="margin: 16px 0; padding: 15px; background-color: #f8fafc; border-left: 4px solid #3b82f6; border-radius: 6px;">
+      <h4 style="margin: 0 0 8px 0; color: #0f172a; font-size: 14px;">Решения / Постановили:</h4>
+      <p style="font-size: 13px; margin: 0; line-height: 1.5; white-space: pre-line; color: #334155;">${safeDecisions}</p>
+    </div>
+  `;
+
+  const vkText = `📄 Протокол совещания ${protocol.protocolNumber}\nТема: «${protocol.title}»\nДата: ${formattedDate}\n\n🔗 ${appUrl}/app/protocols/${protocol.id}`;
+
+  let deliveredCount = 0;
+  let failedCount = 0;
+
+  for (const attendee of protocol.attendees) {
+    const res = await notifyUser({
+      userId: attendee.id,
+      text: `Протокол совещания ${protocol.protocolNumber}: «${protocol.title}»`,
+      link: `/app/protocols/${protocol.id}`,
+      skipInApp: true,
+      emailSubject: `Протокол совещания ${protocol.protocolNumber} | «${protocol.title}»`,
+      emailBadge: "Протоколы совещаний",
+      emailBodyHtml: bodyHtml,
+      emailCtaText: "Открыть полный протокол на портале",
+      vkText,
+      awaitExternal: true,
+    });
+
+    if (res.emailResult?.ok || res.vkResult?.ok) {
+      deliveredCount++;
+    } else if (
+      (res.emailResult && !res.emailResult.skipped && !res.emailResult.ok) ||
+      (res.vkResult && !res.vkResult.skipped && !res.vkResult.ok)
+    ) {
+      failedCount++;
+    }
+  }
+
+  if (deliveredCount === 0 && failedCount > 0) {
+    throw new Error("Не удалось доставить рассылку ни одному участнику. Проверьте настройки SMTP и VK в .env.");
+  }
+
+  return { success: true, deliveredCount, failedCount };
 }

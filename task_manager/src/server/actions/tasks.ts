@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import { activeChats } from "@/lib/presence";
 import { createNotification } from "./notifications";
 import {
   formatChitaDate,
@@ -110,10 +111,13 @@ export async function createTask(input: CreateTaskInput) {
   }
 
   const parsedReminderDate = reminderDate ? getChitaStartOfDay(reminderDate) : null;
+  const deadlineFormatted = formatChitaDate(deadlineDate);
 
   // Режим «Задача для всех» (создание персональной копии каждому)
   if (assignmentType === "INDIVIDUAL" && createSeparateCopies && assigneeIds.length > 1) {
-    await prisma.$transaction(async (tx) => {
+    const createdCopies = await prisma.$transaction(async (tx) => {
+      const created: { userId: string; taskId: string }[] = [];
+
       for (let i = 0; i < assigneeIds.length; i++) {
         const userId = assigneeIds[i];
         const personalInstruction = stepInstructions ? stepInstructions[i] || null : null;
@@ -148,20 +152,27 @@ export async function createTask(input: CreateTaskInput) {
           },
         });
 
-        if (!isPerspective) {
-          try {
-            const extraNote = parentTaskNumber ? ` (повторно от задачи №${parentTaskNumber})` : "";
-            await createNotification(
-              userId,
-              `Вам назначена индивидуальная задача: "${title}"${extraNote}.`,
-              `/app/tasks?taskId=${individualTask.id}`
-            );
-          } catch (err) {
-            console.error("Ошибка отправки уведомления:", err);
-          }
+        created.push({ userId, taskId: individualTask.id });
+      }
+
+      return created;
+    });
+
+    if (!isPerspective) {
+      const extraNote = parentTaskNumber ? ` (повторно от задачи №${parentTaskNumber})` : "";
+      for (const item of createdCopies) {
+        try {
+          await createNotification(
+            item.userId,
+            `Вам назначена индивидуальная задача: «${title}»${extraNote}. Срок: ${deadlineFormatted}.`,
+            `/app/tasks?taskId=${item.taskId}`,
+            { emailSubject: `Новая задача: ${title} | Task Manager` }
+          );
+        } catch (err) {
+          console.error("Ошибка отправки уведомления:", err);
         }
       }
-    });
+    }
 
     revalidatePath("/app/tasks");
     return;
@@ -222,14 +233,16 @@ export async function createTask(input: CreateTaskInput) {
         if (!isBlocked) {
           await createNotification(
             userId,
-            `Вам назначена задача: "${title}"${extraParentNote}${personalInst}. Она доступна для выполнения.`,
-            `/app/tasks?taskId=${task.id}`
+            `Вам назначена задача: «${title}»${extraParentNote}${personalInst}. Срок: ${deadlineFormatted}. Она доступна для выполнения.`,
+            `/app/tasks?taskId=${task.id}`,
+            { emailSubject: `Новая задача: ${title} | Task Manager` }
           );
         } else {
           await createNotification(
             userId,
-            `Вы добавлены в цепочку по задаче "${title}"${extraParentNote} (ожидает завершения предыдущего этапа).`,
-            `/app/tasks?taskId=${task.id}`
+            `Вы добавлены в цепочку по задаче «${title}»${extraParentNote} (ожидает завершения предыдущего этапа). Срок: ${deadlineFormatted}.`,
+            `/app/tasks?taskId=${task.id}`,
+            { emailSubject: `Вы добавлены в цепочку задачи: ${title} | Task Manager` }
           );
         }
       }
@@ -340,8 +353,9 @@ export async function updateAssignmentStatus(assignmentId: string, newStatusId: 
     try {
       await createNotification(
         nextAssigneeId,
-        `Задача "${taskTitle}" разблокирована для вас. Предыдущий этап завершен, ваша очередь выполнять задачу!`,
-        `/app/tasks?taskId=${currentAssignment.taskId}`
+        `Задача «${taskTitle}» разблокирована для вас. Предыдущий этап завершен, ваша очередь выполнять задачу!`,
+        `/app/tasks?taskId=${currentAssignment.taskId}`,
+        { emailSubject: `Этап разблокирован: ${taskTitle} | Task Manager` }
       );
     } catch (err) {
       console.error("Не удалось разослать уведомление о разблокировке цепочки:", err);
@@ -353,8 +367,9 @@ export async function updateAssignmentStatus(assignmentId: string, newStatusId: 
       const statusName = newStatusId === "status-in-progress" ? "Взял в работу" : "В очереди";
       await createNotification(
         currentAssignment.userId,
-        `Руководитель вернул задачу "${taskTitle}" обратно в работу (статус: ${statusName}).`,
-        `/app/tasks?taskId=${currentAssignment.taskId}`
+        `Руководитель вернул задачу «${taskTitle}» обратно в работу (статус: ${statusName}).`,
+        `/app/tasks?taskId=${currentAssignment.taskId}`,
+        { emailSubject: `Задача возвращена в работу: ${taskTitle} | Task Manager` }
       );
     } catch (err) {
       console.error("Ошибка отправки уведомления о возврате задачи в работу:", err);
@@ -367,8 +382,9 @@ export async function updateAssignmentStatus(assignmentId: string, newStatusId: 
       for (const admin of admins) {
         await createNotification(
           admin.id,
-          `Сотрудник ${session.user.name} предоставил отчет по задаче "${taskTitle}": "${reportText.slice(0, 50)}..."`,
-          `/app/tasks?taskId=${currentAssignment.taskId}`
+          `Сотрудник ${session.user.name} предоставил отчет по задаче «${taskTitle}»: «${reportText.trim().slice(0, 80)}»`,
+          `/app/tasks?taskId=${currentAssignment.taskId}`,
+          { emailSubject: `Отчет по задаче: ${taskTitle} | Task Manager` }
         );
       }
     } catch (err) {
@@ -411,8 +427,9 @@ export async function reopenTask(taskId: string, targetStatusId: string = "statu
     for (const as of task.assignments) {
       await createNotification(
         as.userId,
-        `Руководитель вернул задачу "${task.title}" в активную работу.`,
-        `/app/tasks?taskId=${task.id}`
+        `Руководитель вернул задачу «${task.title}» в активную работу.`,
+        `/app/tasks?taskId=${task.id}`,
+        { emailSubject: `Задача возвращена в работу: ${task.title} | Task Manager` }
       );
     }
   } catch (err) {
@@ -492,8 +509,9 @@ export async function createExtensionRequest(input: {
     for (const admin of admins) {
       await createNotification(
         admin.id,
-        `Сотрудник ${session.user.name} запросил перенос срока по задаче «${task.title}» до ${formattedDate}. Причина: ${reason.trim().slice(0, 60)}...`,
-        `/app/tasks?taskId=${taskId}`
+        `Сотрудник ${session.user.name} запросил перенос срока по задаче «${task.title}» до ${formattedDate}. Причина: ${reason.trim().slice(0, 80)}`,
+        `/app/tasks?taskId=${taskId}`,
+        { emailSubject: `Запрос переноса срока: ${task.title} | Task Manager` }
       );
     }
   } catch (err) {
@@ -553,7 +571,8 @@ export async function approveExtensionRequest(input: {
     await createNotification(
       request.userId,
       `Ваш запрос на перенос срока по задаче «${request.task.title}» одобрен руководителем. Новый срок: ${formattedDate}.`,
-      `/app/tasks?taskId=${request.taskId}`
+      `/app/tasks?taskId=${request.taskId}`,
+      { emailSubject: `Перенос срока одобрен: ${request.task.title} | Task Manager` }
     );
   } catch (err) {
     console.error("Ошибка уведомления сотрудника об одобрении переноса:", err);
@@ -601,7 +620,8 @@ export async function rejectExtensionRequest(input: {
     await createNotification(
       request.userId,
       `Ваш запрос на перенос срока по задаче «${request.task.title}» отклонен руководителем.${reasonComment}`,
-      `/app/tasks?taskId=${request.taskId}`
+      `/app/tasks?taskId=${request.taskId}`,
+      { emailSubject: `Перенос срока отклонён: ${request.task.title} | Task Manager` }
     );
   } catch (err) {
     console.error("Ошибка уведомления сотрудника об отклонении переноса:", err);
@@ -640,8 +660,9 @@ export async function submitTaskReport(assignmentId: string, reportText: string)
     for (const admin of admins) {
       await createNotification(
         admin.id,
-        `${session.user.name} отправил обратную связь по задаче "${assignment.task.title}".`,
-        `/app/tasks?taskId=${assignment.taskId}`
+        `${session.user.name} отправил обратную связь по задаче «${assignment.task.title}».`,
+        `/app/tasks?taskId=${assignment.taskId}`,
+        { emailSubject: `Обратная связь по задаче: ${assignment.task.title} | Task Manager` }
       );
     }
   } catch (err) {
@@ -724,6 +745,12 @@ export async function addComment(taskId: string, text: string) {
     throw new Error("У вас нет доступа к чату этой задачи");
   }
 
+  // Фиксируем активность отправителя в чате этой задачи
+  activeChats.set(session.user.id, {
+    taskId,
+    lastActive: Date.now(),
+  });
+
   const comment = await prisma.comment.create({
     data: {
       taskId,
@@ -748,11 +775,17 @@ export async function addComment(taskId: string, text: string) {
       }
     });
 
+    const preview = text.trim().length > 80 ? `${text.trim().slice(0, 80)}...` : text.trim();
+
     for (const userId of recipients) {
       await createNotification(
         userId,
-        `${session.user.name} оставил комментарий в задаче "${task.title}": "${text.slice(0, 40)}..."`,
-        `/app/tasks?taskId=${task.id}`
+        `${session.user.name} оставил комментарий в задаче «${task.title}»: «${preview}»`,
+        `/app/tasks?taskId=${task.id}`,
+        {
+          emailSubject: `Новый комментарий: ${task.title} | Task Manager`,
+          taskIdForPresence: task.id,
+        }
       );
     }
   } catch (err) {
@@ -891,8 +924,9 @@ export async function activateTask(taskId: string) {
     for (const as of task.assignments) {
       await createNotification(
         as.userId,
-        `Задача на перспективу "${task.title}" активирована руководителем и доступна для выполнения!`,
-        `/app/tasks?taskId=${task.id}`
+        `Задача на перспективу «${task.title}» активирована руководителем и доступна для выполнения!`,
+        `/app/tasks?taskId=${task.id}`,
+        { emailSubject: `Задача активирована: ${task.title} | Task Manager` }
       );
     }
   } catch (err) {

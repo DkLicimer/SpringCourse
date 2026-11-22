@@ -12,8 +12,16 @@ if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
 
 const host = process.env.SMTP_HOST;
 const port = Number(process.env.SMTP_PORT || 465);
+const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === "true" : port === 465;
 const user = process.env.SMTP_USER;
 const pass = process.env.SMTP_PASS;
+const rawFrom = (process.env.SMTP_FROM || "").trim();
+const from = rawFrom
+  ? rawFrom.includes("<")
+    ? rawFrom
+    : `"Task Manager" <${rawFrom}>`
+  : `"Task Manager" <${user}>`;
+
 if (!host || !user || !pass) {
   console.error("В .env не заданы SMTP_HOST / SMTP_USER / SMTP_PASS. Выполните: bash deploy/set-env.sh smtp");
   process.exit(1);
@@ -22,7 +30,7 @@ if (!host || !user || !pass) {
 const transporter = nodemailer.createTransport({
   host,
   port,
-  secure: process.env.SMTP_SECURE === "true",
+  secure,
   auth: { user, pass },
   connectionTimeout: 10000,
   greetingTimeout: 10000,
@@ -30,12 +38,12 @@ const transporter = nodemailer.createTransport({
 });
 
 (async () => {
-  console.log(`Сервер: ${host}:${port}, ящик: ${user}`);
+  console.log(`Сервер: ${host}:${port} (secure=${secure}), логин: ${user}, From: ${from}`);
   try {
     await transporter.verify();
-    console.log("✔ Подключение и вход выполнены.");
+    console.log("✔ Подключение и аутентификация выполнены.");
     const info = await transporter.sendMail({
-      from: process.env.SMTP_FROM || `"Task Manager" <${user}>`,
+      from,
       to,
       subject: "Проверка почты Task Manager",
       text: "Если вы читаете это письмо, отправка уведомлений из приложения настроена правильно.",
@@ -45,9 +53,9 @@ const transporter = nodemailer.createTransport({
   } catch (e) {
     console.error("✖ Ошибка:", e.code || "", e.message);
     if (["ETIMEDOUT", "ECONNREFUSED", "ESOCKET", "ECONNECTION"].includes(e.code)) {
-      console.error("→ Сервер не может подключиться к почтовому серверу: скорее всего, исходящие SMTP-порты закрыты (нужно открыть у провайдера сервера).");
+      console.error("→ Сервер не может подключиться к почтовому серверу: проверьте порт 465/443 или хост.");
     } else if (e.code === "EAUTH") {
-      console.error("→ Неверный логин или пароль ящика (логин — полный адрес).");
+      console.error("→ Неверный логин или пароль SMTP.");
     }
     process.exit(1);
   }
