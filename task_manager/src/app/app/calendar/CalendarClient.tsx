@@ -30,7 +30,7 @@ import {
   CheckCircle2
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { AudioConferenceModal } from "@/components/AudioConferenceModal";
+import { useConference } from "@/components/ConferenceProvider";
 import Link from "next/link";
 
 export type CalendarEvent = {
@@ -144,6 +144,7 @@ export function CalendarClient({
   goals = []
 }: CalendarClientProps) {
   const router = useRouter();
+  const { openConference } = useConference();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -172,13 +173,9 @@ export function CalendarClient({
     birthdays: BirthdayRecord[];
   } | null>(null);
 
-  // Модальные окна встреч и аудиокомнаты
+  // Модальное окно создания / редактирования встречи
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
-  const [isAudioRoomOpen, setIsAudioRoomOpen] = useState(false);
-  const [currentRoomName, setCurrentRoomName] = useState("general-team-room");
-  const [currentRoomTitle, setCurrentRoomTitle] = useState("Общая планерка команды");
-  const [currentCalendarEventId, setCurrentCalendarEventId] = useState<string | undefined>(undefined);
 
   // Поля формы встречи
   const [type, setType] = useState<"FREE" | "GC" | "BUSY">("FREE");
@@ -322,17 +319,19 @@ export function CalendarClient({
   };
 
   const joinGeneralTeamRoom = () => {
-    setCurrentRoomName("general-team-room");
-    setCurrentRoomTitle("Общая планерка команды");
-    setCurrentCalendarEventId(undefined);
-    setIsAudioRoomOpen(true);
+    openConference({
+      roomName: "general-team-room",
+      roomTitle: "Общая планерка команды",
+    });
   };
 
   const joinEventRoom = (event: CalendarEvent) => {
-    setCurrentRoomName(`event-${event.id}`);
-    setCurrentRoomTitle(`Совещание: ${event.title}`);
-    setCurrentCalendarEventId(event.id);
-    setIsAudioRoomOpen(true);
+    setSelectedDayModal(null);
+    openConference({
+      roomName: `event-${event.id}`,
+      roomTitle: `Совещание: ${event.title}`,
+      calendarEventId: event.id,
+    });
   };
 
   const handleSubmitEvent = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -589,18 +588,16 @@ export function CalendarClient({
       </div>
 
       {/* ========================================================================= */}
-      {/* 📅 РЕЖИМ 1: МЕСЯЦ (В СТИЛЕ СКРИНШОТА 1 С МАРКЕРАМИ) */}
+      {/* 📅 РЕЖИМ 1: МЕСЯЦ */}
       {/* ========================================================================= */}
       {viewMode === "MONTH" && (
         <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden max-w-xl mx-auto">
-          {/* Синяя шапка */}
           <div className="bg-[#2d5fb9] text-white px-5 py-3.5 flex items-center justify-between">
             <h2 className="text-base font-bold tracking-wide">Календарь</h2>
             <CalendarIcon className="h-5 w-5 opacity-90" />
           </div>
 
           <div className="p-5 space-y-4">
-            {/* Навигация с кнопкой «Сегодня» */}
             <div className="flex items-center justify-between px-2">
               <button
                 onClick={handlePrevMonth}
@@ -633,21 +630,17 @@ export function CalendarClient({
               </button>
             </div>
 
-            {/* Дни недели */}
             <div className="grid grid-cols-7 text-center text-xs font-bold text-slate-700 border-b border-slate-200 pb-2">
               {WEEKDAY_NAMES.map((wd) => (
                 <div key={wd}>{wd}</div>
               ))}
             </div>
 
-            {/* Сетка чисел месяца */}
             <div className="grid grid-cols-7 gap-y-2.5 text-center text-xs">
-              {/* Пустые ячейки смещения */}
               {Array.from({ length: calendarCells.leadingEmpty }).map((_, i) => (
                 <div key={`empty-${i}`} className="h-10 w-10 mx-auto" />
               ))}
 
-              {/* Дни месяца */}
               {Array.from({ length: calendarCells.daysInMonth }, (_, i) => i + 1).map((dayNum) => {
                 const pad = (n: number) => String(n).padStart(2, "0");
                 const dStr = `${viewYear}-${pad(viewMonth)}-${pad(dayNum)}`;
@@ -673,7 +666,6 @@ export function CalendarClient({
                       {dayNum}
                     </button>
 
-                    {/* ⚡ ЦВЕТНЫЕ МИНИ-ИНДИКАТОРЫ ПОД ЧИСЛОМ */}
                     <div className="flex items-center gap-0.5 mt-0.5 h-1.5">
                       {hasBirthdays && (
                         <span className="h-1 w-1 rounded-full bg-pink-500" title="День рождения" />
@@ -690,7 +682,6 @@ export function CalendarClient({
               })}
             </div>
 
-            {/* 🔘 БЛОК ФИЛЬТРОВ ИЗ СКРИНШОТА 1 */}
             <div className="pt-4 border-t border-slate-200 space-y-2 text-xs font-medium text-slate-800">
               <label className="flex items-center gap-2 cursor-pointer select-none hover:text-blue-700">
                 <input
@@ -888,12 +879,11 @@ export function CalendarClient({
       )}
 
       {/* ========================================================================= */}
-      {/* 📋 МОДАЛЬНОЕ ОКНО ДЕТАЛЕЙ ДНЯ (В ТОЧНОСТИ ПО ВАШИМ СКРИНШОТАМ) */}
+      {/* 📋 МОДАЛЬНОЕ ОКНО ДЕТАЛЕЙ ДНЯ */}
       {/* ========================================================================= */}
       {selectedDayModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 z-50 animate-fade-in">
           <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]">
-            {/* Заголовок со скриншота */}
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2 text-slate-900 font-black text-base sm:text-lg">
                 <CalendarIcon className="h-5 w-5 text-slate-700" />
@@ -907,7 +897,6 @@ export function CalendarClient({
               </button>
             </div>
 
-            {/* Список карточек на выбранный день */}
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
               {selectedDayModal.events.length === 0 && 
                selectedDayModal.tasks.length === 0 && 
@@ -1039,7 +1028,6 @@ export function CalendarClient({
                         Запланировано
                       </span>
 
-                      {/* Связка с протоколом */}
                       {ev.protocol && (
                         <Link
                           href={`/app/protocols/${ev.protocol.id}`}
@@ -1066,9 +1054,7 @@ export function CalendarClient({
               })}
             </div>
 
-            {/* Кнопки в подвале модалки дня */}
             <div className="px-6 py-3 border-t border-slate-100 bg-slate-50/50 flex items-center justify-between">
-              {/* ⚡ КНОПКА «+ НАЗНАЧИТЬ ВСТРЕЧУ НА ЭТОТ ДЕНЬ» */}
               <button
                 onClick={() => {
                   const targetDate = selectedDayModal.dateStr;
@@ -1226,7 +1212,6 @@ export function CalendarClient({
                 </div>
               </div>
 
-              {/* Выбор участников */}
               {type !== "BUSY" && users.length > 0 && (
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">Пригласить участников</label>
@@ -1284,19 +1269,6 @@ export function CalendarClient({
           </div>
         </div>
       )}
-
-      {/* Аудиокомната LiveKit */}
-      <AudioConferenceModal
-        isOpen={isAudioRoomOpen}
-        onClose={() => setIsAudioRoomOpen(false)}
-        roomName={currentRoomName}
-        roomTitle={currentRoomTitle}
-        calendarEventId={currentCalendarEventId}
-        users={users}
-        goals={goals}
-        currentUserId={currentUserId}
-        isAdmin={isAdmin}
-      />
     </div>
   );
 }

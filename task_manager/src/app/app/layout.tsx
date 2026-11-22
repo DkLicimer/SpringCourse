@@ -3,6 +3,7 @@ import React from "react";
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
+import prisma from "@/lib/prisma";
 import { AppShell } from "@/components/AppShell";
 import { UrgentTasksWidget } from "@/components/UrgentTasksWidget";
 
@@ -18,9 +19,24 @@ export default async function AppLayout({
     redirect("/login");
   }
 
-  // Передаем детей и данные сессии в интерактивную оболочку
+  const [meetingUsers, meetingGoals] = await Promise.all([
+    prisma.user.findMany({
+      where: { role: "EMPLOYEE", isAssignable: true },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, initials: true },
+    }),
+    prisma.goal.findMany({
+      orderBy: { createdAt: "desc" },
+      select: { id: true, title: true, color: true },
+    }),
+  ]);
+
   return (
-    <AppShell sessionUser={session.user}>
+    <AppShell
+      sessionUser={session.user}
+      meetingUsers={meetingUsers}
+      meetingGoals={meetingGoals}
+    >
       {children}
       <UrgentTasksWidget />
     </AppShell>

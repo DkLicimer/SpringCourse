@@ -11,24 +11,28 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-  const room = searchParams.get("room");
+  const room = searchParams.get("room")?.trim();
 
   if (!room) {
-    return NextResponse.json({ error: "Missing room parameter" }, { status: 400 });
+    return NextResponse.json({ error: "Не указано имя комнаты" }, { status: 400 });
   }
 
-  const apiKey = process.env.LIVEKIT_API_KEY;
-  const apiSecret = process.env.LIVEKIT_API_SECRET;
+  const apiKey = process.env.LIVEKIT_API_KEY?.trim();
+  const apiSecret = process.env.LIVEKIT_API_SECRET?.trim();
+  const livekitUrl = (
+    process.env.LIVEKIT_URL ||
+    process.env.NEXT_PUBLIC_LIVEKIT_URL ||
+    ""
+  ).trim();
 
-  if (!apiKey || !apiSecret) {
+  if (!apiKey || !apiSecret || !livekitUrl) {
     return NextResponse.json(
-      { error: "LiveKit credentials not configured in .env" },
+      { error: "LiveKit не настроен в .env (проверьте LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET)" },
       { status: 500 }
     );
   }
 
   try {
-    // ⚡ Генерируем уникальный connectionId для каждого подключения (защита от сброса микрофона при входе с 2-х устройств)
     const connectionUniqueId = `${session.user.id}__${Math.random().toString(36).substring(2, 8)}`;
 
     const at = new AccessToken(apiKey, apiSecret, {
@@ -53,9 +57,10 @@ export async function GET(req: NextRequest) {
 
     const token = await at.toJwt();
 
-    return NextResponse.json({ token });
-  } catch (err: any) {
-    console.error("Ошибка при генерации токена LiveKit:", err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ token, url: livekitUrl });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Ошибка генерации токена LiveKit";
+    console.error("Ошибка при генерации токена LiveKit:", message);
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
