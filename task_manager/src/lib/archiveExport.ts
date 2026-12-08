@@ -274,7 +274,6 @@ export async function buildYearArchiveBundle(targetYear: number): Promise<YearAr
         id: true,
         eventName: true,
         date: true,
-        budget: true,
         participantsCount: true,
         notes: true,
       },
@@ -450,6 +449,7 @@ export async function buildYearArchiveBundle(targetYear: number): Promise<YearAr
     teambuildings: teambuildings.map((tb) => ({
       ...tb,
       date: tb.date.toISOString(),
+      budget: 0,
     })),
     contentPlans: contentPlans.map((cp) => ({
       ...cp,

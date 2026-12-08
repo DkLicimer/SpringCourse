@@ -6,6 +6,7 @@ import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { DailyReportClient } from "./DailyReportClient";
 import { getDailyReportByDate, getPreviousDayReport } from "@/server/actions/dailyReports";
+import { getUserDutiesForReport } from "@/server/actions/dailyReports";
 import { getTodayChitaDateStr } from "@/lib/date";
 
 export default async function DailyReportPage() {
@@ -54,6 +55,9 @@ export default async function DailyReportPage() {
   // Отчет за прошедший день
   const previousReport = await getPreviousDayReport(todayStr, session.user.id);
 
+  // Пункт 1: Обязанности сотрудника для отчета за день
+  const userDuties = await getUserDutiesForReport();
+
   // Для админа загружаем список сотрудников
   let employees: any[] = [];
   if (isAdmin) {
@@ -74,6 +78,8 @@ export default async function DailyReportPage() {
         initialCurrentReport={currentReport ? JSON.parse(JSON.stringify(currentReport)) : null}
         initialPreviousReport={previousReport ? JSON.parse(JSON.stringify(previousReport)) : null}
         employees={employees}
+        userDuties={userDuties}
+        initialDutyEntries={currentReport?.dutiesData ? JSON.parse(JSON.stringify(currentReport.dutiesData)) : null}
       />
     </div>
   );

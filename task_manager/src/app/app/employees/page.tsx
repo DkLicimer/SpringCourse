@@ -23,6 +23,7 @@ export default async function EmployeesPage() {
       role: true,
       department: true,
       isAssignable: true,
+      isExternal: true,
       vkUserId: true,
       vkLinkCode: true,
       vkLinkCodeExpiresAt: true,

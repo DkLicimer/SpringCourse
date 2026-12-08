@@ -331,7 +331,13 @@ function RoomControlsAndDrafting({
 
   const handleCleanExit = async () => {
     try {
-      await room.disconnect();
+      // Пункт 5: Таймаут отключения комнаты, чтобы не висеть вечно при разрыве соединения
+      await Promise.race([
+        room.disconnect(),
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error("room.disconnect timeout")), 5000)
+        ),
+      ]);
     } catch {
       // игнорируем ошибку при закрытии
     }
@@ -1297,6 +1303,10 @@ export function AudioConferenceModal({
         audio={false}
         video={false}
         onError={(err) => setRoomError(err.message)}
+        onDisconnected={() => {
+          // Пункт 5: Обработка отключения от комнаты LiveKit
+          console.log("[LiveKit] Отключено от комнаты:", roomName);
+        }}
       >
         <RoomAudioRenderer />
         <RoomControlsAndDrafting

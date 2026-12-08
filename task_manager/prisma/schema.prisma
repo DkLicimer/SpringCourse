@@ -1,9 +1,10 @@
-datasource db {
-  provider = "postgresql"
-}
-
+// Дatasource и генератор
 generator client {
   provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
 }
 
 // Роли пользователей
@@ -40,6 +41,8 @@ model User {
 
   // Флаг участия в выдаче задач (false = только учет и дни рождения)
   isAssignable        Boolean            @default(true)
+  // Пункт 18: Внештатный сотрудник (отображается во вкладке "Внештатные")
+  isExternal          Boolean            @default(false)
 
   // Индивидуальный отчетный период сотрудника
   reportingPeriodType String             @default("MONTH") // MONTH, QUARTER, CUSTOM
@@ -86,6 +89,12 @@ model User {
 
   // Журнал архивов и бэкапов
   archiveLogs         ArchiveLog[]
+
+  // Пункт 11: Подтверждения участия в мероприятиях ДДМ
+  eventParticipations EventParticipation[]
+
+  // Пункт 4: Ежедневная отметка работы по задачам
+  taskDailyWorks      TaskDailyWork[]
 }
 
 // Отчет за рабочий день
@@ -97,6 +106,7 @@ model DailyReport {
   reportDate     DateTime @default(now())
   generalComment String?  // Общий комментарий / итоги дня
   tasksData      Json?    // Список выбранных активных задач и прогресс: [{ taskId, taskNumber, taskTitle, comment }]
+  dutiesData     Json?    // Пункт 1: Отчет по обязанностям: [{ dutyCategory, dutyText, wasOnDuty, workDescription }]
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -109,7 +119,7 @@ model GlobalFocus {
   focusWeek       String?  @default("")
   staffAttention  String?  @default("")
   importantNow    String?  @default("")
-  
+
   title           String?  @default("Важное сейчас")
   content         String?  @default("")
 
@@ -122,7 +132,7 @@ model GlobalFocus {
 model Goal {
   id          String   @id @default(uuid())
   title       String
-  color       String   
+  color       String
   isTemplate  Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -133,11 +143,11 @@ model Goal {
 // Кастомные и системные статусы задач
 model TaskStatus {
   id          String           @id @default(uuid())
-  name        String           
-  color       String?          
-  isDefault   Boolean          @default(false) 
-  position    Int              @default(0)     
-  
+  name        String
+  color       String?
+  isDefault   Boolean          @default(false)
+  position    Int              @default(0)
+
   assignments TaskAssignment[]
 }
 
@@ -150,7 +160,7 @@ model MeetingProtocol {
   startTime       DateTime?
   endTime         DateTime?
   location        String?         @default("Онлайн-аудиокомната")
-  
+
   calendarEventId String?         @unique
   calendarEvent   CalendarEvent?  @relation(fields: [calendarEventId], references: [id], onDelete: SetNull)
 
@@ -182,24 +192,32 @@ model Task {
   controlReport       String?
   adminNotes          String?
   assignmentType      AssignmentType     @default(INDIVIDUAL)
-  isPriority          Boolean            @default(false) 
-  isRecurring         Boolean            @default(false) 
+  isPriority          Boolean            @default(false)
+  isRecurring         Boolean            @default(false)
 
   // Регулярный день недели: 1 = ПН, 2 = ВТ, 3 = СР, 4 = ЧТ, 5 = ПТ, 6 = СБ, 7 = ВС
   recurringDayOfWeek  Int?
-  
-  isPerspective       Boolean            @default(false) 
-  reminderDate        DateTime?          
+
+  isPerspective       Boolean            @default(false)
+  // Пункт 13: Пометка "Общее событие" для задач, созданных из Мероприятия ДДМ
+  isCommonEvent       Boolean            @default(false)
+  // Пункт 17: Архив задачи (скрыть из активных, но сохранить историю)
+  isArchived          Boolean            @default(false)
+  reminderDate        DateTime?
 
   goalId              String
   goal                Goal               @relation(fields: [goalId], references: [id], onDelete: Cascade)
-  
+
   createdById         String
   createdBy           User               @relation("CreatedBy", fields: [createdById], references: [id])
 
   protocolId          String?
   protocol            MeetingProtocol?   @relation("ProtocolTasks", fields: [protocolId], references: [id], onDelete: SetNull)
-  
+
+  // Пункт 12: Связь задачи с мероприятием ДДМ (задача, созданная внутри мероприятия)
+  teambuildingId      String?
+  teambuilding        Teambuilding?      @relation("TeambuildingTasks", fields: [teambuildingId], references: [id], onDelete: SetNull)
+
   parentTaskId        String?
   parentTask          Task?              @relation("TaskHierarchy", fields: [parentTaskId], references: [id], onDelete: SetNull)
   childTasks          Task[]             @relation("TaskHierarchy")
@@ -209,7 +227,9 @@ model Task {
 
   assignments         TaskAssignment[]
   comments            Comment[]
-  extensionRequests   ExtensionRequest[] 
+  extensionRequests   ExtensionRequest[]
+  // Пункт 4: Ежедневная отметка работы по задаче
+  taskDailyWorks      TaskDailyWork[]
 }
 
 // Промежуточная таблица назначений
@@ -217,23 +237,23 @@ model TaskAssignment {
   id              String      @id @default(uuid())
   taskId          String
   task            Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  
+
   userId          String
   user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
+
   statusId        String
   status          TaskStatus  @relation(fields: [statusId], references: [id])
-  
-  sequenceOrder   Int         @default(0)     
-  isBlocked       Boolean     @default(false) 
-  stepInstruction String?     
-  reportText      String?     
-  
-  completedAt     DateTime?   
+
+  sequenceOrder   Int         @default(0)
+  isBlocked       Boolean     @default(false)
+  stepInstruction String?
+  reportText      String?
+
+  completedAt     DateTime?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
-  @@unique([taskId, userId]) 
+  @@unique([taskId, userId])
 }
 
 // Запросы на продление дедлайна
@@ -243,7 +263,7 @@ model ExtensionRequest {
   task              Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
   userId            String
   user              User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  reason            String?     
+  reason            String?
   requestedDeadline DateTime?
   status            String      @default("PENDING") // PENDING, APPROVED, REJECTED
   createdAt         DateTime    @default(now())
@@ -285,14 +305,14 @@ model Contact {
 // Контент-план
 model ContentPlan {
   id            String   @id @default(uuid())
-  topic         String   
-  platform      String   
+  topic         String
+  platform      String
   publishDate   DateTime
-  status        String   
+  status        String
   authorId      String?
   author        User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
   notes         String?
-  mediaMaterial String?  
+  mediaMaterial String?
   createdAt     DateTime @default(now())
 }
 
@@ -303,7 +323,7 @@ model PostRequest {
   description   String
   platform      String
   requestedDate DateTime
-  status        String   @default("PENDING") 
+  status        String   @default("PENDING")
   userId        String
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt     DateTime @default(now())
@@ -315,37 +335,86 @@ model SocialPassport {
   userId         String?   @unique
   user           User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  fullName       String    @default("") 
-  department     String    @default("") 
-  position       String?   
-  mobilePhone    String?   
-  workPhone      String?   
-  birthDate      DateTime? 
-  maritalStatus  String?   
-  livingAddress  String?   
-  hasOwnHousing  String?   
-  childrenInfo   String?   
-  hobbies        String?   
-  achievements   String?   
-  preferredGifts String?   
+  fullName       String    @default("")
+  department     String    @default("")
+  position       String?
+  mobilePhone    String?
+  workPhone      String?
+  birthDate      DateTime?
+  maritalStatus  String?
+  livingAddress  String?
+  hasOwnHousing  String?
+  childrenInfo   String?
+  hobbies        String?
+  achievements   String?
+  preferredGifts String?
 
   accountUrl     String?   @default("")
   followers      Int?      @default(0)
-  notes          String?   
+  notes          String?
 
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @default(now()) @updatedAt
 }
 
-// Командообразование
+// Мероприятия ДДМ (бывшее Командообразование)
 model Teambuilding {
   id                String   @id @default(uuid())
   eventName         String
   date              DateTime
-  budget            Float    @default(0.0)
+  // Пункт 15: Бюджет переименован на Софинансирование
+  coFinancing       Float    @default(0.0)
+  // Пункт 15: Из личных средств (текстовое)
+  personalFunds     String?
   participantsCount Int      @default(0)
   notes             String?
+  // Пункт 10: Блокировка мероприятия (можно читать, нельзя изменять)
+  isLocked          Boolean  @default(false)
+  // Пункт 10: Кнопка "в архив"
+  isArchived        Boolean  @default(false)
+  // Пункт 9: Еженедельные мероприятия
+  isRecurring       Boolean  @default(false)
+  recurringDayOfWeek Int?     // 1 = ПН, 2 = ВТ, ..., 7 = ВС
+  recurringWeeks    Int?     // Сколько недель создавать подряд
   createdAt         DateTime @default(now())
+
+  // Пункт 11: Участники мероприятия с подтверждением
+  eventParticipations EventParticipation[]
+  // Пункт 12: Задачи, созданные внутри мероприятия
+  tasks               Task[]             @relation("TeambuildingTasks")
+}
+
+// Пункт 11: Привязка сотрудников к мероприятию с подтверждением/отказом (с причиной) в течение суток
+model EventParticipation {
+  id           String   @id @default(uuid())
+  eventId      String
+  event        Teambuilding @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status       String   @default("PENDING") // PENDING, CONFIRMED, DECLINED
+  reason       String?  // Причина отказа (обязательна при DECLINED)
+  respondedAt  DateTime?
+  expiresAt    DateTime // Срок ответа — через сутки
+  createdAt    DateTime @default(now())
+
+  @@unique([eventId, userId])
+}
+
+// Пункт 4: Когда сотрудник работал по задаче и какие отчеты оставлял
+model TaskDailyWork {
+  id           String   @id @default(uuid())
+  taskId       String
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateStr      String   // Дата в формате YYYY-MM-DD
+  worked       Boolean  @default(false) // Галочка "была в работе по задаче"
+  reportText   String?  // Описание проделанной работы по задаче в этот день
+  dailyReportId String? // Ссылка на отчет за день (если есть)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([taskId, userId, dateStr])
 }
 
 // Права доступа к таблицам
@@ -353,7 +422,7 @@ model TableAccess {
   id        String   @id @default(uuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tableName String   
+  tableName String
   canRead   Boolean  @default(false)
   canWrite  Boolean  @default(false)
 
@@ -363,17 +432,17 @@ model TableAccess {
 // ИНФОпространство
 model InfoSpace {
   id        String   @id @default(uuid())
-  fullName  String   
-  email     String   
-  notes     String?  
+  fullName  String
+  email     String
+  notes     String?
   createdAt DateTime @default(now())
 }
 
 // Календарь
 enum CalendarEventType {
-  FREE    
-  GC      
-  BUSY    
+  FREE
+  GC
+  BUSY
 }
 
 model CalendarEvent {
@@ -383,11 +452,11 @@ model CalendarEvent {
   endTime     DateTime
   type        CalendarEventType @default(FREE)
   description String?
-  
+
   bookedById  String
   bookedBy    User              @relation("BookedBy", fields: [bookedById], references: [id], onDelete: Cascade)
 
-  participants User[]           @relation("EventParticipants") 
+  participants User[]           @relation("EventParticipants")
   protocol     MeetingProtocol?
 
   createdAt   DateTime          @default(now())

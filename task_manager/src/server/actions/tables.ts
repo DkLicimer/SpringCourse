@@ -297,7 +297,7 @@ export async function deleteSocialPassportRow(id: string) {
 }
 
 // =========================================================================
-// 4. ТАБЛИЦА «КОМАНДООБРАЗОВАНИЕ» (РЕДАКТИРОВАНИЕ И РАССЫЛКА EMAIL + VK)
+// 4. ТАБЛИЦА «МЕРОПРИЯТИЯ ДДМ» (РЕДАКТИРОВАНИЕ И РАССЫЛКА EMAIL + VK)
 // =========================================================================
 
 export async function createTeambuildingRow(formData: FormData) {
@@ -306,23 +306,86 @@ export async function createTeambuildingRow(formData: FormData) {
 
   const eventName = formData.get("eventName") as string;
   const date = formData.get("date") as string;
-  const budget = parseFloat(formData.get("budget") as string) || 0.0;
+  const coFinancing = parseFloat(formData.get("coFinancing") as string) || 0.0;
+  const personalFunds = (formData.get("personalFunds") as string) || null;
   const participantsCount = parseInt(formData.get("participantsCount") as string) || 0;
   const notes = formData.get("notes") as string;
+  const isRecurring = formData.get("isRecurring") === "true";
+  const recurringDayOfWeekRaw = formData.get("recurringDayOfWeek") as string;
+  const recurringWeeksRaw = formData.get("recurringWeeks") as string;
 
   if (!eventName || !date) {
     throw new Error("Название мероприятия и дата обязательны");
   }
 
-  await prisma.teambuilding.create({
-    data: {
+  const recurringDayOfWeek = recurringDayOfWeekRaw ? parseInt(recurringDayOfWeekRaw) : null;
+  const recurringWeeks = recurringWeeksRaw ? parseInt(recurringWeeksRaw) : null;
+
+  // Пункт 6/9: Еженедельные мероприятия — создаём запись на каждую неделю
+  const startDate = new Date(date);
+  const eventsToCreate = [];
+
+  if (isRecurring && recurringDayOfWeek && recurringWeeks && recurringWeeks > 0) {
+    // Защитный лимит: не более 52 недель (год)
+    const maxWeeks = Math.min(recurringWeeks, 52);
+    let currentDate = new Date(startDate);
+
+    // Находим ближайший recurringDayOfWeek от startDate
+    const startDayOfWeek = currentDate.getDay(); // 0 = Вс, 1 = Пн, ..., 6 = Сб
+    // recurringDayOfWeek: 1 = ПН, ..., 7 = ВС
+    const targetDayOfWeek = recurringDayOfWeek === 7 ? 0 : recurringDayOfWeek; // конвертируем в JS getDay() формат
+
+    let daysToAdd = targetDayOfWeek - startDayOfWeek;
+    if (daysToAdd <= 0) daysToAdd += 7;
+
+    currentDate.setDate(currentDate.getDate() + daysToAdd);
+
+    for (let i = 0; i < maxWeeks; i++) {
+      const eventDate = new Date(currentDate);
+      eventsToCreate.push({
+        eventName: i === 0 ? eventName : `${eventName} (неделя ${i + 1})`,
+        date: eventDate,
+        coFinancing,
+        personalFunds,
+        participantsCount,
+        notes,
+        isRecurring: true,
+        recurringDayOfWeek,
+        recurringWeeks: maxWeeks,
+      });
+      currentDate.setDate(currentDate.getDate() + 7);
+    }
+  } else {
+    eventsToCreate.push({
       eventName,
-      date: new Date(date),
-      budget,
+      date: startDate,
+      coFinancing,
+      personalFunds,
       participantsCount,
       notes,
-    },
-  });
+      isRecurring: false,
+      recurringDayOfWeek: null,
+      recurringWeeks: null,
+    });
+  }
+
+  await prisma.$transaction(
+    eventsToCreate.map((ev) =>
+      prisma.teambuilding.create({
+        data: {
+          eventName: ev.eventName,
+          date: ev.date,
+          coFinancing: ev.coFinancing,
+          personalFunds: ev.personalFunds,
+          participantsCount: ev.participantsCount,
+          notes: ev.notes,
+          isRecurring: ev.isRecurring,
+          recurringDayOfWeek: ev.recurringDayOfWeek,
+          recurringWeeks: ev.recurringWeeks,
+        },
+      })
+    )
+  );
 
   revalidatePath("/app/tables/teambuilding");
 }
@@ -333,22 +396,37 @@ export async function updateTeambuildingRow(id: string, formData: FormData) {
 
   const eventName = formData.get("eventName") as string;
   const date = formData.get("date") as string;
-  const budget = parseFloat(formData.get("budget") as string) || 0.0;
+  const coFinancing = parseFloat(formData.get("coFinancing") as string) || 0.0;
+  const personalFunds = (formData.get("personalFunds") as string) || null;
   const participantsCount = parseInt(formData.get("participantsCount") as string) || 0;
   const notes = formData.get("notes") as string;
+  const isLocked = formData.get("isLocked") === "true";
+  const isArchived = formData.get("isArchived") === "true";
+  const isRecurring = formData.get("isRecurring") === "true";
+  const recurringDayOfWeekRaw = formData.get("recurringDayOfWeek") as string;
+  const recurringWeeksRaw = formData.get("recurringWeeks") as string;
 
   if (!eventName || !date) {
     throw new Error("Название мероприятия и дата обязательны");
   }
+
+  const recurringDayOfWeek = recurringDayOfWeekRaw ? parseInt(recurringDayOfWeekRaw) : null;
+  const recurringWeeks = recurringWeeksRaw ? parseInt(recurringWeeksRaw) : null;
 
   await prisma.teambuilding.update({
     where: { id },
     data: {
       eventName,
       date: new Date(date),
-      budget,
+      coFinancing,
+      personalFunds,
       participantsCount,
       notes,
+      isLocked,
+      isArchived,
+      isRecurring,
+      recurringDayOfWeek,
+      recurringWeeks,
     },
   });
 
@@ -361,6 +439,71 @@ export async function deleteTeambuildingRow(id: string) {
 
   await prisma.teambuilding.delete({ where: { id } });
   revalidatePath("/app/tables/teambuilding");
+}
+
+// Пункт 10: Архивирование мероприятия (можно читать, нельзя изменять)
+export async function archiveTeambuildingRow(id: string) {
+  const hasAccess = await verifyAccess("teambuilding", "write");
+  if (!hasAccess) throw new Error("У вас нет прав для архивирования мероприятия");
+
+  await prisma.teambuilding.update({
+    where: { id },
+    data: { isArchived: true, isLocked: true },
+  });
+
+  revalidatePath("/app/tables/teambuilding");
+  return { success: true };
+}
+
+// Пункт 10: Разархивирование мероприятия
+export async function unarchiveTeambuildingRow(id: string) {
+  const hasAccess = await verifyAccess("teambuilding", "write");
+  if (!hasAccess) throw new Error("У вас нет прав для разархивирования мероприятия");
+
+  await prisma.teambuilding.update({
+    where: { id },
+    data: { isArchived: false, isLocked: false },
+  });
+
+  revalidatePath("/app/tables/teambuilding");
+  return { success: true };
+}
+
+// Пункт 11: Подтверждение/отказ участия сотрудника в мероприятии (с причиной при отказе)
+export async function respondToEventInvitation(eventId: string, userId: string, status: "CONFIRMED" | "DECLINED", reason?: string) {
+  const session = await getServerSession(authOptions);
+  if (!session) throw new Error("Вы не авторизованы");
+
+  const participation = await prisma.eventParticipation.findUnique({
+    where: {
+      eventId_userId: { eventId, userId },
+    },
+  });
+
+  if (!participation) {
+    throw new Error("Приглашение на мероприятие не найдено");
+  }
+
+  if (participation.status !== "PENDING") {
+    throw new Error("Вы уже ответили на это приглашение");
+  }
+
+  const now = new Date();
+  if (now > participation.expiresAt) {
+    throw new Error("Срок ответа на приглашение истек");
+  }
+
+  await prisma.eventParticipation.update({
+    where: { id: participation.id },
+    data: {
+      status,
+      reason: status === "DECLINED" ? (reason || null) : null,
+      respondedAt: now,
+    },
+  });
+
+  revalidatePath("/app/tables/teambuilding");
+  return { success: true };
 }
 
 // Рассылка оповещения в портал, Email и VK всем сотрудникам

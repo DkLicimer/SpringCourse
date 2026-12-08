@@ -198,6 +198,14 @@ export async function createTask(input: CreateTaskInput) {
       },
     });
 
+    // Пункт 17: Автоархивация родительской задачи при повторном назначении
+    if (parentTaskId) {
+      await tx.task.update({
+        where: { id: parentTaskId },
+        data: { isArchived: true },
+      });
+    }
+
     const assignmentsData = assigneeIds.map((userId, index) => {
       let isBlocked = false;
       if (assignmentType === "SEQUENTIAL" && index > 0) {
@@ -935,4 +943,129 @@ export async function activateTask(taskId: string) {
 
   revalidatePath("/app/tasks");
   return task;
+}
+
+export async function archiveTask(taskId: string) {
+  const session = await getServerSession(authOptions);
+  if (!session || session.user.role !== "ADMIN") {
+    throw new Error("Только руководитель может архивировать задачи");
+  }
+
+  const task = await prisma.task.update({
+    where: { id: taskId },
+    data: { isArchived: true },
+  });
+
+  revalidatePath("/app/tasks");
+  return task;
+}
+
+export async function unarchiveTask(taskId: string) {
+  const session = await getServerSession(authOptions);
+  if (!session || session.user.role !== "ADMIN") {
+    throw new Error("Только руководитель может восстанавливать задачи из архива");
+  }
+
+  const task = await prisma.task.update({
+    where: { id: taskId },
+    data: { isArchived: false },
+  });
+
+  revalidatePath("/app/tasks");
+  return task;
+}
+
+export async function getTaskDailyWorks(taskId: string) {
+  const session = await getServerSession(authOptions);
+  if (!session) {
+    throw new Error("Вы не авторизованы");
+  }
+
+  const task = await prisma.task.findUnique({
+    where: { id: taskId },
+    include: { assignments: true },
+  });
+
+  if (!task) {
+    throw new Error("Задача не найдена");
+  }
+
+  const isAssigned = task.assignments.some((as: any) => as.userId === session.user.id);
+  const isAdmin = session.user.role === "ADMIN";
+  const isCreator = false; // will be checked below if needed
+
+  if (!isAdmin && !isAssigned) {
+    throw new Error("У вас нет доступа к отметкам работы по этой задаче");
+  }
+
+  const dailyWorks = await prisma.taskDailyWork.findMany({
+    where: { taskId },
+    orderBy: { dateStr: "asc" },
+    include: {
+      user: { select: { id: true, name: true, initials: true } },
+    },
+  });
+
+  return { task, dailyWorks };
+}
+
+export async function markTaskDailyWork(input: {
+  taskId: string;
+  dateStr: string;
+  worked: boolean;
+  reportText?: string | null;
+}) {
+  const session = await getServerSession(authOptions);
+  if (!session) {
+    throw new Error("Вы не авторизованы");
+  }
+
+  const { taskId, dateStr, worked, reportText } = input;
+
+  if (!taskId || !dateStr) {
+    throw new Error("Укажите задачу и дату");
+  }
+
+  const task = await prisma.task.findUnique({
+    where: { id: taskId },
+    include: { assignments: true },
+  });
+
+  if (!task) {
+    throw new Error("Задача не найдена");
+  }
+
+  const isAdmin = session.user.role === "ADMIN";
+  const isAssigned = task.assignments.some((as: any) => as.userId === session.user.id);
+
+  if (!isAdmin && !isAssigned) {
+    throw new Error("У вас нет прав для отметки работы по этой задаче");
+  }
+
+  const dailyWork = await prisma.taskDailyWork.upsert({
+    where: {
+      taskId_userId_dateStr: {
+        taskId,
+        userId: session.user.id,
+        dateStr,
+      },
+    },
+    update: {
+      worked,
+      reportText: reportText?.trim() || null,
+    },
+    create: {
+      taskId,
+      userId: session.user.id,
+      dateStr,
+      worked,
+      reportText: reportText?.trim() || null,
+    },
+    include: {
+      user: { select: { id: true, name: true, initials: true } },
+    },
+  });
+
+  revalidatePath("/app/tasks");
+  return dailyWork;
 }

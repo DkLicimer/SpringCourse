@@ -55,6 +55,7 @@ type UserWithAccess = {
   role: string;
   department?: string | null;
   isAssignable?: boolean;
+  isExternal?: boolean;
   vkUserId?: string | null;
   vkLinkCode?: string | null;
   vkLinkCodeExpiresAt?: string | null;
@@ -158,6 +159,7 @@ export function EmployeesClient({
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterMode, setFilterMode] = useState<"ALL" | "EXPIRING">("ALL");
+  const [staffTab, setStaffTab] = useState<"ALL" | "STAFF" | "EXTERNAL">("ALL");
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -182,6 +184,7 @@ export function EmployeesClient({
 
   // Флаг: выдавать ли задачи (isAssignable) и каналы уведомлений
   const [isAssignable, setIsAssignable] = useState(true);
+  const [isExternal, setIsExternal] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState(true);
   const [notifyVk, setNotifyVk] = useState(true);
 
@@ -227,13 +230,18 @@ export function EmployeesClient({
         u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
         (u.department && u.department.toLowerCase().includes(searchTerm.toLowerCase()));
 
+      const matchesTab =
+        staffTab === "ALL" ||
+        (staffTab === "STAFF" && u.role !== "ADMIN" && u.isExternal !== true) ||
+        (staffTab === "EXTERNAL" && u.role !== "ADMIN" && u.isExternal === true);
+
       if (filterMode === "EXPIRING") {
-        return matchesSearch && u.role !== "ADMIN" && (u.periodInfo.status === "EXPIRED" || u.periodInfo.status === "EXPIRING_SOON");
+        return matchesTab && matchesSearch && u.role !== "ADMIN" && (u.periodInfo.status === "EXPIRED" || u.periodInfo.status === "EXPIRING_SOON");
       }
 
-      return matchesSearch;
+      return matchesTab && matchesSearch;
     });
-  }, [usersWithPeriodStatus, searchTerm, filterMode]);
+  }, [usersWithPeriodStatus, searchTerm, filterMode, staffTab]);
 
   const openCreateModal = () => {
     setEditingUser(null);
@@ -245,6 +253,7 @@ export function EmployeesClient({
     setShowPassword(false);
     setPasswordValue("");
     setIsAssignable(true);
+    setIsExternal(false);
     setNotifyEmail(true);
     setNotifyVk(true);
     setMainDuties("");
@@ -275,6 +284,7 @@ export function EmployeesClient({
     setShowPassword(false);
     setPasswordValue("");
     setIsAssignable(user.isAssignable ?? true);
+    setIsExternal(user.isExternal ?? false);
     setNotifyEmail(user.notifyEmail ?? true);
     setNotifyVk(user.notifyVk ?? true);
 
@@ -416,6 +426,7 @@ export function EmployeesClient({
     formData.append("department", department);
 
     formData.append("isAssignable", String(isAssignable));
+    formData.append("isExternal", String(isExternal));
     formData.append("notifyEmail", String(notifyEmail));
     formData.append("notifyVk", String(notifyVk));
 
@@ -599,6 +610,40 @@ export function EmployeesClient({
           )}
         </div>
 
+        {/* Пункт 18: Вкладки Штатные / Внештатные */}
+        <div className="flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200 shrink-0">
+          <button
+            onClick={() => setStaffTab("ALL")}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              staffTab === "ALL"
+                ? "bg-white text-slate-600 shadow-xs"
+                : "text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            Все
+          </button>
+          <button
+            onClick={() => setStaffTab("STAFF")}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              staffTab === "STAFF"
+                ? "bg-white text-emerald-700 shadow-xs"
+                : "text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            Штатные
+          </button>
+          <button
+            onClick={() => setStaffTab("EXTERNAL")}
+            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              staffTab === "EXTERNAL"
+                ? "bg-white text-amber-700 shadow-xs"
+                : "text-slate-500 hover:text-slate-700"
+            }`}
+          >
+            Внештатные
+          </button>
+        </div>
+
         <button
           onClick={openCreateModal}
           className="flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-colors shadow-xs cursor-pointer"
@@ -678,6 +723,10 @@ export function EmployeesClient({
                     {user.role === "ADMIN" ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-purple-100 text-purple-800">
                         Администратор
+                      </span>
+                    ) : user.isExternal === true ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full font-bold">
+                        <AlertTriangle className="h-3 w-3 text-amber-600" /> Внеш
                       </span>
                     ) : isAssignableVal ? (
                       <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
@@ -810,6 +859,10 @@ export function EmployeesClient({
                     {user.role === "ADMIN" ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-purple-100 text-purple-800">
                         Админ
+                      </span>
+                    ) : user.isExternal === true ? (
+                      <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-amber-100 text-amber-800">
+                        Внеш
                       </span>
                     ) : isAssignableVal ? (
                       <span className="text-[9px] px-2 py-0.5 rounded-full font-bold uppercase bg-emerald-100 text-emerald-800">
@@ -1196,6 +1249,25 @@ export function EmployeesClient({
                 </div>
               </div>
 
+              {/* Пункт 18: ВНЕШТАТНЫЙ СОТРУДНИК */}
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <label className="text-xs font-bold text-amber-900 block cursor-pointer" htmlFor="isExternalCheck">
+                    Внештатный сотрудник
+                  </label>
+                  <p className="text-[10px] text-amber-700 leading-tight">
+                    Отображается во вкладке «Внештатные».
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  id="isExternalCheck"
+                  checked={isExternal}
+                  onChange={(e) => setIsExternal(e.target.checked)}
+                  className="h-5 w-5 text-amber-600 border-slate-300 rounded focus:ring-amber-500 cursor-pointer shrink-0"
+                />
+              </div>
+
               {/* КАНАЛЫ УВЕДОМЛЕНИЙ */}
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -1378,7 +1450,7 @@ export function EmployeesClient({
                   </div>
 
                   <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-700 uppercase">Командообразование</div>
+                    <div className="text-[11px] font-bold text-slate-700 uppercase">Мероприятия ДДМ</div>
                     <div className="flex gap-3 text-xs">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input type="checkbox" checked={access.canReadTeam} onChange={(e) => setAccess({ ...access, canReadTeam: e.target.checked })} /> Чтение

@@ -114,7 +114,7 @@ export async function getLiveImportContext(): Promise<LiveDbContext> {
       select: { id: true, fullName: true, department: true, position: true, phone: true, email: true },
     }),
     prisma.teambuilding.findMany({
-      select: { id: true, eventName: true, date: true, budget: true },
+      select: { id: true, eventName: true, date: true, participantsCount: true, notes: true },
     }),
     prisma.contentPlan.findMany({
       select: { id: true, topic: true, platform: true, publishDate: true, status: true },
@@ -159,6 +159,7 @@ export async function getLiveImportContext(): Promise<LiveDbContext> {
     teambuildings: teambuildings.map((tb) => ({
       ...tb,
       date: tb.date.toISOString(),
+      budget: 0,
     })),
     contentPlans: contentPlans.map((cp) => ({
       ...cp,
@@ -717,7 +718,7 @@ export async function importReferenceTablesAction(input: {
         data: {
           eventName: tb.eventName,
           date: new Date(tb.date),
-          budget: tb.budget || 0,
+          coFinancing: 0,
           participantsCount: tb.participantsCount || 0,
           notes: tb.notes,
         },

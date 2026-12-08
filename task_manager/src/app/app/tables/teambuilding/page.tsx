@@ -51,16 +51,31 @@ export default async function TeambuildingPage() {
     );
   }
 
-  // 3. Загружаем данные
+  // 3. Загружаем мероприятия
   const rows = await prisma.teambuilding.findMany({
     orderBy: { date: "asc" },
   });
+
+  // Пункт 11: Загружаем подтверждения участия текущего пользователя
+  const userParticipations = (await prisma.eventParticipation.findMany({
+    where: { userId: session.user.id },
+    select: { eventId: true, status: true, reason: true, respondedAt: true, expiresAt: true },
+  })).map((p) => ({
+    eventId: p.eventId,
+    status: p.status,
+    reason: p.reason,
+    respondedAt: p.respondedAt ? p.respondedAt.toISOString() : null,
+    expiresAt: p.expiresAt ? p.expiresAt.toISOString() : null,
+  }));
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <TeambuildingClient
         initialRows={JSON.parse(JSON.stringify(rows))}
         canWrite={canWrite}
+        currentUserId={session.user.id}
+        isAdmin={isAdmin}
+        userParticipations={userParticipations}
       />
     </div>
   );

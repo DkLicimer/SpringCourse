@@ -14,10 +14,19 @@ export interface TaskReportEntry {
   comment: string;
 }
 
+// Пункт 1: Отчет по обязанностям сотрудника
+export interface DutyReportEntry {
+  dutyCategory: "MAIN" | "EXTRA" | "ORDER"; // Основные / Дополнительные / Поручения
+  dutyText: string;
+  wasOnDuty: boolean;
+  workDescription: string;
+}
+
 export interface SaveDailyReportInput {
   dateStr: string; // YYYY-MM-DD
   generalComment?: string;
   taskEntries: TaskReportEntry[];
+  dutyEntries: DutyReportEntry[]; // Пункт 1
 }
 
 // ⚡ Сохранение отчета сотрудника за день
@@ -27,15 +36,21 @@ export async function saveDailyReport(input: SaveDailyReportInput) {
     throw new Error("Вы не авторизованы");
   }
 
-  const { dateStr, generalComment, taskEntries } = input;
+  const { dateStr, generalComment, taskEntries, dutyEntries } = input;
 
   if (!dateStr) {
     throw new Error("Не указана дата отчета");
   }
 
-  // Фильтруем пустые записи
+  // Фильтруем пустые записи задач
   const validTaskEntries = (taskEntries || []).filter(
     (t) => t.taskId && t.comment && t.comment.trim().length > 0
+  );
+
+  // Пункт 1: Фильтруем только те обязанности, по которым была отметка "был на службе",
+  // либо которые имеют текст описания (чтобы не хранить пустые строки)
+  const validDutyEntries = (dutyEntries || []).filter(
+    (d) => d.wasOnDuty || (d.workDescription && d.workDescription.trim().length > 0)
   );
 
   const reportDate = new Date(`${dateStr}T12:00:00+09:00`);
@@ -50,6 +65,7 @@ export async function saveDailyReport(input: SaveDailyReportInput) {
     update: {
       generalComment: generalComment ? generalComment.trim() : "",
       tasksData: validTaskEntries as unknown as Prisma.InputJsonValue,
+      dutiesData: validDutyEntries as unknown as Prisma.InputJsonValue, // Пункт 1
       reportDate,
     },
     create: {
@@ -58,6 +74,7 @@ export async function saveDailyReport(input: SaveDailyReportInput) {
       reportDate,
       generalComment: generalComment ? generalComment.trim() : "",
       tasksData: validTaskEntries as unknown as Prisma.InputJsonValue,
+      dutiesData: validDutyEntries as unknown as Prisma.InputJsonValue, // Пункт 1
     },
   });
 
@@ -150,4 +167,72 @@ export async function getMyActiveTasksForReport() {
     goalTitle: as.task.goal.title,
     goalColor: as.task.goal.color,
   }));
+}
+
+// Пункт 2: Получение отчетов всех сотрудников за дату (для админа — сводка)
+export async function getDailyReportsForDate(dateStr: string) {
+  const session = await getServerSession(authOptions);
+  if (!session || session.user.role !== "ADMIN") {
+    throw new Error("Недостаточно прав");
+  }
+
+  const reports = await prisma.dailyReport.findMany({
+    where: { dateStr },
+    include: {
+      user: {
+        select: { id: true, name: true, initials: true, department: true },
+      },
+    },
+    orderBy: [{ user: { name: "asc" } }],
+  });
+
+  const allEmployees = await prisma.user.findMany({
+    where: { role: "EMPLOYEE" },
+    select: { id: true, name: true, initials: true, department: true },
+    orderBy: { name: "asc" },
+  });
+
+  const reportsByUser = new Map(reports.map((r) => [r.userId, r]));
+
+  return allEmployees.map((emp) => ({
+    user: emp,
+    report: reportsByUser.get(emp.id) || null,
+    hasReport: reportsByUser.has(emp.id),
+  }));
+}
+
+// Пункт 1: Получение обязанностей сотрудника для отчета за день
+export async function getUserDutiesForReport(targetUserId?: string) {
+  const session = await getServerSession(authOptions);
+  if (!session) return [];
+
+  const isAdmin = session.user.role === "ADMIN";
+  const userId = (isAdmin && targetUserId) ? targetUserId : session.user.id;
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      name: true,
+      mainDuties: true,
+      extraDuties: true,
+      orderDuties: true,
+    },
+  });
+
+  if (!user) return [];
+
+  const duties: { dutyCategory: "MAIN" | "EXTRA" | "ORDER"; dutyText: string }[] = [];
+
+  if (user.mainDuties && user.mainDuties.trim()) {
+    duties.push({ dutyCategory: "MAIN", dutyText: user.mainDuties });
+  }
+  if (user.extraDuties && user.extraDuties.trim()) {
+    duties.push({ dutyCategory: "EXTRA", dutyText: user.extraDuties });
+  }
+  if (user.orderDuties && user.orderDuties.trim()) {
+    duties.push({ dutyCategory: "ORDER", dutyText: user.orderDuties });
+  }
+
+  return duties;
 }

@@ -3,16 +3,20 @@
 
 import React, { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { 
+import {
   updateAssignmentStatus,
   addComment,
   deleteTask,
   activateTask,
   submitTaskReport,
   reopenTask,
+  archiveTask,
+  unarchiveTask,
   createExtensionRequest,
   approveExtensionRequest,
-  rejectExtensionRequest
+  rejectExtensionRequest,
+  markTaskDailyWork,
+  getTaskDailyWorks,
 } from "@/server/actions/tasks";
 import {
   APP_TIMEZONE,
@@ -21,22 +25,22 @@ import {
   getTodayChitaDateStr,
   toChitaDateInputValue,
 } from "@/lib/date";
-import { 
-  Plus, 
-  Settings, 
-  History, 
-  FolderLock, 
-  LayoutGrid, 
-  TableProperties, 
-  Calendar, 
+import {
+  Plus,
+  Settings,
+  History,
+  FolderLock,
+  LayoutGrid,
+  TableProperties,
+  Calendar,
   CalendarDays,
-  Search, 
-  Filter, 
-  CheckCircle2, 
-  AlertCircle, 
-  Clock, 
-  X, 
-  ChevronLeft, 
+  Search,
+  Filter,
+  CheckCircle2,
+  AlertCircle,
+  Clock,
+  X,
+  ChevronLeft,
   ChevronRight,
   Eye,
   Pencil,
@@ -57,7 +61,9 @@ import {
   Link as LinkIcon,
   Archive,
   Flame,
-  CheckSquare2
+  CheckSquare2,
+  Users,
+  Circle,
 } from "lucide-react";
 import { TaskModal } from "./components/TaskModal";
 import { ManageGoalsModal } from "./components/ManageGoalsModal";
@@ -73,6 +79,8 @@ interface TasksClientProps {
   currentPage: number;
   totalPages: number;
   taskToOpen: any | null;
+  // Пункт 12: ID мероприятия ДДМ для создания задачи внутри него
+  teambuildingId?: string | null;
   currentUserPeriod?: any;
   extensionRequests?: any[];
   tabCounts: {
@@ -113,6 +121,7 @@ export function TasksClient({
   currentPage,
   totalPages,
   taskToOpen,
+  teambuildingId,
   currentUserPeriod,
   extensionRequests = [],
   tabCounts,
@@ -134,6 +143,7 @@ export function TasksClient({
   const [editingTask, setEditingTask] = useState<any | null>(null);
   const [reassignParentTask, setReassignParentTask] = useState<any | null>(null);
   const [isTaskModalOpen, setIsTaskModalOpen] = useState(false);
+  const [teambuildingIdForTask, setTeambuildingIdForTask] = useState<string | null>(null);
   const [isManageGoalsOpen, setIsManageGoalsOpen] = useState(false);
   const [commentText, setCommentText] = useState("");
 
@@ -146,6 +156,12 @@ export function TasksClient({
   // Поле обратной связи / отчета исполнителя
   const [reportInput, setReportInput] = useState("");
 
+  // Пункт 4: Ежедневная отметка работы по задаче (TaskDailyWork)
+  const [dailyWorks, setDailyWorks] = useState<Record<string, any[]>>({});
+  const [dailyWorksLoading, setDailyWorksLoading] = useState<Record<string, boolean>>({});
+  const [dailyWorkReportInput, setDailyWorkReportInput] = useState("");
+  const [selectedDailyWorkDate, setSelectedDailyWorkDate] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState(currentFilters.search);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const startOfToday = getChitaStartOfDay();
@@ -155,8 +171,24 @@ export function TasksClient({
       setActiveTask(taskToOpen);
       const myAs = taskToOpen.assignments?.find((as: any) => as.userId === currentUserId);
       setReportInput(myAs?.reportText || "");
+      loadDailyWorks(taskToOpen.id);
     }
   }, [taskToOpen, currentUserId]);
+
+  // Пункт 12: При переходе со страницы мероприятия с teambuildingId — открываем модал создания задачи
+  useEffect(() => {
+    if (teambuildingId && !taskToOpen) {
+      setTeambuildingIdForTask(teambuildingId);
+      setIsTaskModalOpen(true);
+    }
+  }, [teambuildingId, taskToOpen]);
+
+  // Загрузка отметок работы при открытии задачи (в т.ч. кликом по строке таблицы)
+  useEffect(() => {
+    if (activeTask?.id) {
+      loadDailyWorks(activeTask.id);
+    }
+  }, [activeTask?.id]);
 
   useEffect(() => {
     if (activeTask && chatEndRef.current) {
@@ -313,6 +345,28 @@ export function TasksClient({
     });
   };
 
+  // Пункт 17: Архивация задачи (админ)
+  const handleArchiveTask = async (taskId: string, taskTitle: string) => {
+    if (!window.confirm(`Переместить задачу «${taskTitle}» в архив?`)) {
+      return;
+    }
+    startTransition(async () => {
+      try {
+        await archiveTask(taskId);
+        if (activeTask && activeTask.id === taskId) {
+          setActiveTask((prev: any) => {
+            if (!prev) return null;
+            return { ...prev, isArchived: true };
+          });
+        }
+        showToast("Задача перемещена в архив", "success");
+        router.refresh();
+      } catch (err: any) {
+        showToast(err.message || "Ошибка архивации задачи", "error");
+      }
+    });
+  };
+
   const handleSubmitExtensionRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTask || !extensionDeadlineInput || !extensionReasonInput.trim()) {
@@ -403,6 +457,45 @@ export function TasksClient({
         showToast(err.message || "Ошибка отправки отчета", "error");
       }
     });
+  };
+
+  // Пункт 4: Загрузка отметок работы по задаче за дни
+  const loadDailyWorks = async (taskId: string) => {
+    if (dailyWorks[taskId]) return;
+    setDailyWorksLoading((prev) => ({ ...prev, [taskId]: true }));
+    try {
+      const { dailyWorks: works } = await getTaskDailyWorks(taskId);
+      setDailyWorks((prev) => ({ ...prev, [taskId]: works || [] }));
+    } catch (err) {
+      console.error("Ошибка загрузки отметок работы по задаче:", err);
+    } finally {
+      setDailyWorksLoading((prev) => ({ ...prev, [taskId]: false }));
+    }
+  };
+
+  // Пункт 4: Отметить/снять отметку работы по задаче на конкретную дату
+  const handleMarkDailyWork = async (taskId: string, dateStr: string, worked: boolean) => {
+    if (!activeTask) return;
+
+    // Оптимистичное обновление
+    setDailyWorks((prev) => {
+      const existing = prev[taskId] || [];
+      const found = existing.find((dw: any) => dw.dateStr === dateStr);
+      const updated = existing.map((dw: any) =>
+        dw.dateStr === dateStr ? { ...dw, worked } : dw
+      );
+      const result = found ? updated : [...updated, { taskId, userId: currentUserId, dateStr, worked, reportText: null, user: { id: currentUserId, name: "Вы", initials: "ВЫ" } }];
+      return { ...prev, [taskId]: result };
+    });
+
+    try {
+      await markTaskDailyWork({ taskId, dateStr, worked, reportText: dailyWorkReportInput.trim() || null });
+      setDailyWorkReportInput("");
+    } catch (err: any) {
+      showToast(err.message || "Ошибка отметки работы", "error");
+      // Откат оптимистичного обновления
+      loadDailyWorks(taskId);
+    }
   };
 
   const handleSendComment = async (e: React.FormEvent) => {
@@ -628,6 +721,29 @@ export function TasksClient({
       <div className="flex flex-wrap items-center gap-2 bg-slate-50 p-2.5 rounded-2xl border border-slate-200">
         <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1">Быстрый отбор:</span>
         
+        {/* Пункт 16: Новый порядок фильтров — Активные / Просроченные / Все / Горящие / Срочные / С контролем */}
+        <button
+          onClick={() => updateUrlFilters({ filterPreset: "active" })}
+          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+            currentFilters.filterPreset === "active"
+              ? "bg-blue-600 text-white shadow-xs"
+              : "bg-white text-blue-700 border border-blue-200 hover:bg-blue-50"
+          }`}
+        >
+          <Briefcase className="h-3.5 w-3.5" /> Активные
+        </button>
+
+        <button
+          onClick={() => updateUrlFilters({ filterPreset: "overdue" })}
+          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+            currentFilters.filterPreset === "overdue"
+              ? "bg-rose-600 text-white shadow-xs"
+              : "bg-white text-rose-700 border border-rose-200 hover:bg-rose-50"
+          }`}
+        >
+          <AlertCircle className="h-3.5 w-3.5" /> Просроченные
+        </button>
+
         <button
           onClick={() => updateUrlFilters({ filterPreset: "all" })}
           className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -648,17 +764,6 @@ export function TasksClient({
           }`}
         >
           <Flame className="h-3.5 w-3.5" /> Горящие (≤ 3 дня)
-        </button>
-
-        <button
-          onClick={() => updateUrlFilters({ filterPreset: "overdue" })}
-          className={`px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
-            currentFilters.filterPreset === "overdue"
-              ? "bg-rose-600 text-white shadow-xs"
-              : "bg-white text-rose-700 border border-rose-200 hover:bg-rose-50"
-          }`}
-        >
-          <AlertCircle className="h-3.5 w-3.5" /> Просроченные
         </button>
 
         <button
@@ -842,6 +947,11 @@ export function TasksClient({
                                 <CheckSquare2 className="h-2.5 w-2.5 text-emerald-600" /> Исполнено
                               </span>
                             )}
+                            {task.isCommonEvent && (
+                              <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-purple-100 text-purple-800 border border-purple-200 flex items-center gap-0.5">
+                                <Users className="h-2.5 w-2.5 text-purple-600" /> Общее событие
+                              </span>
+                            )}
                           </div>
                           
                           <span className={`font-bold text-slate-900 text-sm leading-snug ${isCompleted ? "text-slate-600" : ""}`}>
@@ -953,6 +1063,33 @@ export function TasksClient({
                                   title="Вернуть в работу"
                                 >
                                   <RotateCcw className="h-4 w-4" />
+                                </button>
+                              )}
+                              {!task.isArchived && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleArchiveTask(task.id, task.title);
+                                  }}
+                                  className="p-1.5 hover:bg-emerald-50 text-emerald-600 rounded-lg cursor-pointer"
+                                  title="Переместить в архив"
+                                >
+                                  <Archive className="h-4 w-4" />
+                                </button>
+                              )}
+                              {task.isArchived && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    unarchiveTask(task.id).then(() => {
+                                      showToast("Задача восстановлена из архива", "success");
+                                      router.refresh();
+                                    });
+                                  }}
+                                  className="p-1.5 hover:bg-slate-50 text-slate-600 rounded-lg cursor-pointer"
+                                  title="Восстановить из архива"
+                                >
+                                  <Archive className="h-4 w-4" />
                                 </button>
                               )}
                               {task.isPerspective && (
@@ -1124,7 +1261,7 @@ export function TasksClient({
       {/* МОДАЛЬНЫЕ ОКНА */}
       <TaskModal
         isOpen={isTaskModalOpen}
-        onClose={() => { setIsTaskModalOpen(false); setReassignParentTask(null); }}
+        onClose={() => { setIsTaskModalOpen(false); setReassignParentTask(null); setTeambuildingIdForTask(null); }}
         editingTask={editingTask}
         reassignParentTask={reassignParentTask}
         goals={goals}
@@ -1132,6 +1269,7 @@ export function TasksClient({
         isPending={isPending}
         onSaved={(msg) => { showToast(msg, "success"); router.refresh(); }}
         onError={(msg) => showToast(msg, "error")}
+        teambuildingId={teambuildingIdForTask}
       />
 
       <ManageGoalsModal
@@ -1163,6 +1301,39 @@ export function TasksClient({
                   </button>
                 )}
               </div>
+
+              {isAdmin && (
+                <div className="flex items-center gap-1">
+                  {!activeTask.isArchived && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleArchiveTask(activeTask.id, activeTask.title);
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                      title="Переместить задачу в архив"
+                    >
+                      <Archive className="h-4 w-4" />
+                    </button>
+                  )}
+                  {activeTask.isArchived && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        unarchiveTask(activeTask.id).then(() => {
+                          showToast("Задача восстановлена из архива", "success");
+                          router.refresh();
+                        });
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                      title="Восстановить задачу из архива"
+                    >
+                      <Archive className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              )}
+
               <button onClick={() => setActiveTask(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="h-5 w-5" />
               </button>
@@ -1368,6 +1539,134 @@ export function TasksClient({
                         )}
                       </div>
                     ))}
+                  </div>
+                </div>
+
+                {/* Пункт 4: Ежедневная отметка работы по задаче по дням */}
+                <div className="border-t border-slate-100 pt-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h5 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                      Работа по задаче по дням
+                    </h5>
+                    <span className="text-[10px] text-slate-500 font-medium">
+                      Отмечайте дни, когда работали по этой задаче
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {/* Дневные кружки (последние 14 дней) */}
+                    <div className="flex flex-wrap gap-2 items-end">
+                      {Array.from({ length: 14 }).map((_, i) => {
+                        const offsetDays = 13 - i;
+                        const date = new Date(startOfToday);
+                        date.setDate(date.getDate() - offsetDays);
+                        const dateStr = date.toISOString().slice(0, 10);
+                        const dayWork = dailyWorks[activeTask.id]?.find((dw: any) => dw.dateStr === dateStr);
+                        const isWorked = dayWork?.worked || false;
+                        const isToday = offsetDays === 0;
+                        const dayName = date.toLocaleDateString("ru-RU", { weekday: "short", timeZone: APP_TIMEZONE });
+                        const dayNum = date.getDate();
+
+                        return (
+                          <div
+                            key={dateStr}
+                            className="flex flex-col items-center gap-1 cursor-pointer group"
+                            onClick={() => {
+                              setSelectedDailyWorkDate(dateStr);
+                              setDailyWorkReportInput(dayWork?.reportText || "");
+                              handleMarkDailyWork(activeTask.id, dateStr, !isWorked);
+                            }}
+                          >
+                            <div
+                              className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
+                                isWorked
+                                  ? "bg-emerald-500 text-white shadow-md"
+                                  : isToday
+                                  ? "bg-blue-500 text-white ring-2 ring-blue-300"
+                                  : "bg-slate-200 text-slate-500 hover:bg-slate-300"
+                              }`}
+                              title={`${dayName} ${dayNum}.${date.getMonth() + 1} — ${isWorked ? "В работе" : "Не отмечено"}`}
+                            >
+                              {isWorked ? (
+                                <Check className="h-4 w-4" />
+                              ) : (
+                                dayNum
+                              )}
+                            </div>
+                            <span className={`text-[10px] ${isWorked ? "text-emerald-600 font-bold" : "text-slate-400"}`}>
+                              {dayName}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Детальная запись для выбранной даты */}
+                    {selectedDailyWorkDate && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-700">
+                            {new Date(selectedDailyWorkDate).toLocaleDateString("ru-RU", {
+                              weekday: "long",
+                              year: "numeric",
+                              month: "long",
+                              day: "numeric",
+                              timeZone: APP_TIMEZONE,
+                            })}
+                          </span>
+                          {dailyWorks[activeTask.id]?.some((dw: any) => dw.dateStr === selectedDailyWorkDate && dw.worked) ? (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full font-bold">
+                              Отмечено
+                            </span>
+                          ) : (
+                            <span className="text-[10px] bg-slate-100 text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full font-bold">
+                              Не отмечено
+                            </span>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-1 uppercase">
+                            Описание работы в этот день
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={dailyWorkReportInput}
+                            onChange={(e) => setDailyWorkReportInput(e.target.value)}
+                            placeholder="Что было сделано по задаче в этот день..."
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-blue-500 text-slate-800 bg-white"
+                          />
+                        </div>
+
+                        <div className="flex gap-2 pt-2">
+                          <button
+                            onClick={() => {
+                              setSelectedDailyWorkDate(null);
+                              setDailyWorkReportInput("");
+                            }}
+                            className="flex-1 px-3 py-1.5 border border-slate-300 text-slate-700 rounded-lg text-[10px] font-bold hover:bg-slate-100 cursor-pointer"
+                          >
+                            Закрыть
+                          </button>
+                          <button
+                            onClick={() => {
+                              const dw = dailyWorks[activeTask.id]?.find((d: any) => d.dateStr === selectedDailyWorkDate);
+                              if (dw) {
+                                handleMarkDailyWork(activeTask.id, selectedDailyWorkDate, dw.worked);
+                              }
+                            }}
+                            disabled={!dailyWorks[activeTask.id]?.some((d: any) => d.dateStr === selectedDailyWorkDate)}
+                            className="flex-1 px-3 py-1.5 bg-slate-600 hover:bg-slate-700 text-white rounded-lg text-[10px] font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            Сохранить отметку
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="text-[10px] text-slate-400 italic mt-1">
+                      Кружки показывают последние 14 дней. Нажмите на круг, чтобы отметить/снять работу по задаче за этот день.
+                    </div>
                   </div>
                 </div>
 

@@ -16,6 +16,8 @@ interface TaskModalProps {
   isPending: boolean;
   onSaved: (msg: string) => void;
   onError: (msg: string) => void;
+  // Пункт 12: ID мероприятия ДДМ, в рамках которого создаётся задача
+  teambuildingId?: string | null;
 }
 
 const DAYS_OF_WEEK = [
@@ -42,6 +44,7 @@ export function TaskModal({
   isPending,
   onSaved,
   onError,
+  teambuildingId,
 }: TaskModalProps) {
   if (!isOpen) return null;
 
@@ -147,6 +150,10 @@ export function TaskModal({
       stepInstructions: stepInstructionsArray,
       createSeparateCopies,
       parentTaskId: isReassign ? reassignParentTask.id : undefined,
+      // Пункт 12: привязка задачи к мероприятию ДДМ
+      teambuildingId: teambuildingId || undefined,
+      // Пункт 13: задача, созданная внутри мероприятия — помечаем как общее событие
+      isCommonEvent: !!teambuildingId,
     };
 
     try {

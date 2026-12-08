@@ -195,6 +195,9 @@ export async function closeMeetingRoom(roomName: string) {
 
   activeRooms.delete(roomName);
 
+  // Пункт 5: Сброс таймера синхронизации, чтобы следующая синхронизация подтянула актуальное состояние комнат
+  globalThis.lastLiveKitSyncAtGlobal = 0;
+
   const client = getRoomServiceClient();
   if (client) {
     try {

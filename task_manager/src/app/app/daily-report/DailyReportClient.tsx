@@ -19,13 +19,17 @@ import {
   Sparkles, 
   Users 
 } from "lucide-react";
-import { 
-  saveDailyReport, 
-  getDailyReportByDate, 
+import {
+  saveDailyReport,
+  getDailyReportByDate,
   getPreviousDayReport,
-  TaskReportEntry 
+  getDailyReportsForDate,
+  TaskReportEntry,
+  DutyReportEntry
 } from "@/server/actions/dailyReports";
 import { APP_TIMEZONE, formatChitaDate } from "@/lib/date";
+import Link from "next/link";
+import { ClipboardList } from "lucide-react";
 
 interface ActiveTaskItem {
   taskId: string;
@@ -44,6 +48,8 @@ interface DailyReportClientProps {
   initialCurrentReport: any | null;
   initialPreviousReport: any | null;
   employees: any[];
+  userDuties: any[];
+  initialDutyEntries: any[] | null;
 }
 
 export function DailyReportClient({
@@ -54,6 +60,8 @@ export function DailyReportClient({
   initialCurrentReport,
   initialPreviousReport,
   employees,
+  userDuties,
+  initialDutyEntries,
 }: DailyReportClientProps) {
   const [isPending, startTransition] = useTransition();
   const [selectedDateStr, setSelectedDateStr] = useState(todayStr);
@@ -89,6 +97,40 @@ export function DailyReportClient({
     return {};
   });
 
+  // Пункт 1: Состояние отчета по обязанностям
+  const [dutyEntries, setDutyEntries] = useState<Record<string, { wasOnDuty: boolean; workDescription: string }>>(() => {
+    if (initialDutyEntries && Array.isArray(initialDutyEntries)) {
+      const dict: Record<string, { wasOnDuty: boolean; workDescription: string }> = {};
+      initialDutyEntries.forEach((d: any) => {
+        dict[`${d.dutyCategory}:${d.dutyText}`] = {
+          wasOnDuty: d.wasOnDuty === true,
+          workDescription: d.workDescription || "",
+        };
+      });
+      return dict;
+    }
+    return {};
+  });
+
+  // Пункт 2: Админ-сводка по всем сотрудникам
+  const [isAdminSummary, setIsAdminSummary] = useState(false);
+  const [adminSummaryData, setAdminSummaryData] = useState<any[] | null>(null);
+  const [isAdminSummaryLoading, setIsAdminSummaryLoading] = useState(false);
+
+  const loadAdminSummaryForDate = async (dStr: string) => {
+    if (!isAdmin) return;
+    setIsAdminSummaryLoading(true);
+    try {
+      const data = await getDailyReportsForDate(dStr);
+      setAdminSummaryData(data);
+    } catch (err: any) {
+      showToast(err.message || "Ошибка загрузки сводки по сотрудникам", "error");
+      setAdminSummaryData([]);
+    } finally {
+      setIsAdminSummaryLoading(false);
+    }
+  };
+
   // Загрузка отчета при смене даты или сотрудника
   const loadReportsForDateAndUser = async (dStr: string, uId: string) => {
     startTransition(async () => {
@@ -111,6 +153,20 @@ export function DailyReportClient({
           setSelectedTaskIds([]);
           setTaskComments({});
         }
+
+        // Пункт 1: Восстановить отметки по обязанностям из отчета за выбранную дату
+        if (cur?.dutiesData && Array.isArray(cur.dutiesData)) {
+          const dict: Record<string, { wasOnDuty: boolean; workDescription: string }> = {};
+          cur.dutiesData.forEach((d: any) => {
+            dict[`${d.dutyCategory}:${d.dutyText}`] = {
+              wasOnDuty: d.wasOnDuty === true,
+              workDescription: d.workDescription || "",
+            };
+          });
+          setDutyEntries(dict);
+        } else {
+          setDutyEntries({});
+        }
       } catch (err: any) {
         showToast(err.message || "Ошибка загрузки отчета", "error");
       }
@@ -120,6 +176,9 @@ export function DailyReportClient({
   const handleDateChange = (newDateStr: string) => {
     setSelectedDateStr(newDateStr);
     loadReportsForDateAndUser(newDateStr, selectedEmployeeId);
+    if (isAdmin) {
+      loadAdminSummaryForDate(newDateStr);
+    }
   };
 
   const handleEmployeeChange = (newEmpId: string) => {
@@ -150,12 +209,26 @@ export function DailyReportClient({
       };
     });
 
+    // Пункт 1: Сформировать записи по обязанностям
+    const dutyEntriesMap: Record<string, { wasOnDuty: boolean; workDescription: string }> = {};
+    const dutyEntries: DutyReportEntry[] = userDuties.map((duty) => {
+      const key = `${duty.dutyCategory}:${duty.dutyText}`;
+      const entry = dutyEntriesMap[key] || { wasOnDuty: false, workDescription: "" };
+      return {
+        dutyCategory: duty.dutyCategory,
+        dutyText: duty.dutyText,
+        wasOnDuty: entry.wasOnDuty,
+        workDescription: entry.workDescription.trim(),
+      };
+    });
+
     startTransition(async () => {
       try {
         const saved = await saveDailyReport({
           dateStr: selectedDateStr,
           generalComment: generalComment.trim(),
           taskEntries,
+          dutyEntries, // Пункт 1
         });
 
         setCurrentReport(saved);
@@ -289,28 +362,72 @@ export function DailyReportClient({
                 )}
 
                 {previousReport.tasksData && Array.isArray(previousReport.tasksData) && previousReport.tasksData.length > 0 ? (
-                  <div className="space-y-2">
-                    <span className="text-[10px] uppercase font-bold text-blue-300 block">
-                      Задачи, над которыми велась работа ({previousReport.tasksData.length}):
-                    </span>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {previousReport.tasksData.map((t: any, idx: number) => (
-                        <div key={idx} className="bg-white/5 border border-white/10 p-3 rounded-2xl text-xs space-y-1">
-                          <div className="flex items-center gap-1.5">
-                            {t.taskNumber && (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white font-black text-[9px]">
-                                №{t.taskNumber}
-                              </span>
-                            )}
-                            <span className="font-bold text-slate-100 truncate">{t.taskTitle}</span>
+                  <>
+                    <div className="space-y-2">
+                      <span className="text-[10px] uppercase font-bold text-blue-300 block">
+                        Задачи, над которыми велась работа ({previousReport.tasksData.length}):
+                      </span>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {previousReport.tasksData.map((t: any, idx: number) => (
+                          <div key={idx} className="bg-white/5 border border-white/10 p-3 rounded-2xl text-xs space-y-1">
+                            <div className="flex items-center gap-1.5">
+                              {t.taskNumber && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white font-black text-[9px]">
+                                  №{t.taskNumber}
+                                </span>
+                              )}
+                              {isAdmin ? (
+                                <Link
+                                  href={`/app/tasks?taskId=${t.taskId}`}
+                                  className="font-bold text-blue-400 truncate hover:text-blue-300 hover:underline"
+                                  title="Открыть задачу"
+                                >
+                                  {t.taskTitle}
+                                </Link>
+                              ) : (
+                                <span className="font-bold text-slate-100 truncate">{t.taskTitle}</span>
+                              )}
+                            </div>
+                            <p className="text-slate-300 italic whitespace-pre-line leading-relaxed pl-2 border-l-2 border-blue-500/50">
+                              «{t.comment}»
+                            </p>
                           </div>
-                          <p className="text-slate-300 italic whitespace-pre-line leading-relaxed pl-2 border-l-2 border-blue-500/50">
-                            «{t.comment}»
-                          </p>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
-                  </div>
+
+                    {previousReport.dutiesData && Array.isArray(previousReport.dutiesData) && previousReport.dutiesData.length > 0 ? (
+                      <div className="mt-4 space-y-2">
+                        <span className="text-[10px] uppercase font-bold text-blue-300 block">
+                          Обязанности, которые были в работе:
+                        </span>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {previousReport.dutiesData.map((d: any, idx: number) => (
+                            <div key={idx} className="bg-white/5 border border-white/10 p-3 rounded-2xl text-xs space-y-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${d.wasOnDuty ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+                                  {d.wasOnDuty ? "В работе" : "Не в работе"}
+                                </span>
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${d.dutyCategory === "MAIN" ? "bg-blue-100 text-blue-700" : d.dutyCategory === "EXTRA" ? "bg-purple-100 text-purple-700" : "bg-amber-100 text-amber-700"}`}>
+                                  {d.dutyCategory === "MAIN" ? "Основные" : d.dutyCategory === "EXTRA" ? "Дополнительные" : "Поручения"}
+                                </span>
+                              </div>
+                              <p className="text-slate-300 italic whitespace-pre-line leading-relaxed pl-2 border-l-2 border-blue-500/50">
+                                {d.dutyText}
+                              </p>
+                              {d.workDescription && (
+                                <p className="text-slate-400 text-xs italic mt-1 pl-4">«{d.workDescription}»</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-4 text-xs text-slate-400 italic">
+                        Обязанности в отчете за прошлый день не были отмечены.
+                      </p>
+                    )}
+                  </>
                 ) : (
                   <p className="text-xs text-slate-400 italic">
                     Задачи в отчете за прошлый день не были отмечены.
@@ -321,6 +438,115 @@ export function DailyReportClient({
           </div>
         )}
       </div>
+
+      {/* Пункт 2: Админ-сводка по всем сотрудникам за дату */}
+      {isAdmin && (
+        <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ClipboardList className="h-5 w-5 text-blue-600" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Сводка отчетов за {selectedDateStr}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Статус отчетов всех сотрудников на выбранную дату
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setIsAdminSummary(!isAdminSummary)}
+              className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg transition-colors cursor-pointer"
+              title={isAdminSummary ? "Свернуть сводку" : "Развернуть сводку"}
+            >
+              {isAdminSummary ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+          </div>
+
+          {!isAdminSummary ? null : (
+            <div className="space-y-3">
+              {isAdminSummaryLoading ? (
+                <div className="p-6 flex items-center justify-center text-xs text-slate-400 italic">
+                  Загрузка сводки...
+                </div>
+              ) : adminSummaryData ? (
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-slate-100 text-xs">
+                    <thead className="bg-slate-50">
+                      <tr>
+                        <th className="px-4 py-3 text-left font-bold text-slate-500 uppercase tracking-wider">Сотрудник</th>
+                        <th className="px-4 py-3 text-left font-bold text-slate-500 uppercase tracking-wider">Отдел</th>
+                        <th className="px-4 py-3 text-center font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">Статус</th>
+                        <th className="px-4 py-3 text-center font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">Задачи</th>
+                        <th className="px-4 py-3 text-center font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">Обязанности</th>
+                        <th className="px-4 py-3 text-right font-bold text-slate-500 uppercase tracking-wider">Действие</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {adminSummaryData.map((item: any) => {
+                        const report = item.report;
+                        const hasReport = !!report;
+                        const taskCount = report?.tasksData?.length || 0;
+                        const dutyCount = report?.dutiesData?.length || 0;
+                        return (
+                          <tr key={item.user.id} className="hover:bg-slate-50/50 transition-colors">
+                            <td className="px-4 py-3">
+                              <div className="font-bold text-slate-800">{item.user.name}</div>
+                              {item.user.initials && (
+                                <div className="text-[10px] text-slate-500">{item.user.initials}</div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {item.user.department || "—"}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {hasReport ? (
+                                <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-[10px] font-bold">
+                                  Сдан
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full text-[10px] font-bold">
+                                  Не сдан
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-center text-slate-600">
+                              {taskCount}
+                            </td>
+                            <td className="px-4 py-3 text-center text-slate-600">
+                              {dutyCount}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              {hasReport ? (
+                                <button
+                                  onClick={() => {
+                                    setSelectedEmployeeId(item.user.id);
+                                    setSelectedDateStr(selectedDateStr);
+                                    loadReportsForDateAndUser(selectedDateStr, item.user.id);
+                                  }}
+                                  className="text-blue-600 hover:text-blue-800 text-[10px] font-bold underline cursor-pointer"
+                                >
+                                  Открыть отчет
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-400 italic">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="p-6 text-center text-xs text-slate-400 italic">
+                  Данных сводки нет
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. ФОРМА ОТЧЕТА ЗА ТЕКУЩИЙ ВЫБРАННЫЙ ДЕНЬ */}
       <form onSubmit={handleSubmit} className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-6">

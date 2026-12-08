@@ -12,8 +12,9 @@ interface PageProps {
   searchParams: Promise<{
     page?: string;
     taskId?: string;
+    teambuildingId?: string; // Пункт 12: ID мероприятия ДДМ для создания задачи внутри него
     tab?: string;           // "active" | "archive" | "perspective"
-    filterPreset?: string;  // "all" | "urgent" | "overdue" | "priority" | "control"
+    filterPreset?: string;  // "all" | "active" | "urgent" | "overdue" | "priority" | "control"
     search?: string;        // Поисковая строка
     goalId?: string;        // Фильтр по Теме
     statusId?: string;      // Фильтр по статусу
@@ -62,9 +63,10 @@ export default async function TasksPage(props: PageProps) {
   const skip = (page - 1) * pageSize;
 
   const taskId = searchParams.taskId;
-  
-  const currentTab = (searchParams.tab === "archive" || searchParams.tab === "perspective") 
-    ? searchParams.tab 
+  const teambuildingId = searchParams.teambuildingId || undefined;
+
+  const currentTab = (searchParams.tab === "archive" || searchParams.tab === "perspective")
+    ? searchParams.tab
     : "active";
 
   const filterPreset = searchParams.filterPreset || "all";
@@ -213,7 +215,9 @@ export default async function TasksPage(props: PageProps) {
     isPerspective: currentTab === "perspective",
   };
 
+  // Пункт 17: Архивные задачи (isArchived) выходят из активных и попадают в архив
   if (currentTab === "active") {
+    whereCondition.isArchived = false;
     whereCondition.assignments = {
       some: {
         statusId: { not: "status-done" },
@@ -221,6 +225,7 @@ export default async function TasksPage(props: PageProps) {
       },
     };
   } else if (currentTab === "archive") {
+    whereCondition.isArchived = true;
     if (isAdmin) {
       whereCondition.assignments = {
         every: { statusId: "status-done" },
@@ -235,7 +240,15 @@ export default async function TasksPage(props: PageProps) {
     }
   }
 
-  if (filterPreset === "urgent") {
+  if (filterPreset === "active") {
+    whereCondition.assignments = {
+      ...(whereCondition.assignments || {}),
+      some: {
+        ...(whereCondition.assignments?.some || {}),
+        statusId: { not: "status-done" },
+      },
+    };
+  } else if (filterPreset === "urgent") {
     whereCondition.deadline = {
       gte: startOfToday,
       lte: endOfThreeDays,
@@ -363,6 +376,7 @@ export default async function TasksPage(props: PageProps) {
   const archiveCount = await prisma.task.count({
     where: {
       isPerspective: false,
+      isArchived: true,
       ...(isAdmin ? {
         assignments: { every: { statusId: "status-done" } }
       } : {
@@ -387,6 +401,7 @@ export default async function TasksPage(props: PageProps) {
         currentPage={page}
         totalPages={totalPages}
         taskToOpen={taskToOpen ? JSON.parse(JSON.stringify(taskToOpen)) : null}
+        teambuildingId={teambuildingId}
         currentUserPeriod={currentUserPeriod}
         extensionRequests={JSON.parse(JSON.stringify(extensionRequests))}
         tabCounts={{

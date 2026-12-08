@@ -93,41 +93,42 @@ export default async function TablesHubPage() {
         <p className="text-slate-500 text-sm">Выберите таблицу для просмотра или внесения записей</p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      {/* Пункт 7: Компактные плашки таблиц, сетка 3 колонка */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {tables.map((table) => (
-          <div 
+          <div
             key={table.id}
-            className={`bg-white rounded-2xl border p-6 flex flex-col justify-between shadow-sm hover:shadow-md transition-all ${
-              !table.hasAccess ? "opacity-60 border-slate-200" : "border-slate-200"
+            className={`bg-white rounded-xl border p-4 flex flex-col justify-between shadow-sm hover:shadow-md transition-all ${
+              !table.hasAccess ? "opacity-70 border-slate-200" : "border-slate-200"
             }`}
           >
-            <div className="space-y-4">
+            <div className="space-y-3">
               <div className="flex justify-between items-start">
-                <div className="p-3 bg-slate-50 rounded-xl">
+                <div className="p-2 bg-slate-50 rounded-lg">
                   {table.icon}
                 </div>
                 {!table.hasAccess && (
-                  <span className="flex items-center gap-1 text-xs font-bold text-red-600 bg-red-50 border border-red-200 px-2.5 py-1 rounded-full">
+                  <span className="flex items-center gap-1 text-[10px] font-bold text-red-600 bg-red-50 border border-red-200 px-2 py-0.5 rounded-full">
                     <Lock className="h-3 w-3" /> Ограничено
                   </span>
                 )}
               </div>
               <div>
-                <h3 className="text-lg font-bold text-slate-800">{table.title}</h3>
-                <p className="text-sm text-slate-500 mt-2 leading-relaxed">{table.description}</p>
+                <h3 className="text-base font-bold text-slate-800 leading-tight">{table.title}</h3>
+                <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed line-clamp-2">{table.description}</p>
               </div>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-slate-100 flex justify-end">
+            <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
               {table.hasAccess ? (
                 <Link
                   href={table.href}
-                  className="flex items-center gap-1 text-sm font-bold text-blue-600 hover:text-blue-800 transition-colors"
+                  className="flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:text-blue-800 transition-colors"
                 >
-                  Открыть таблицу <ArrowRight className="h-4 w-4" />
+                  Открыть <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               ) : (
-                <span className="text-xs text-slate-400 italic">Запросите доступ у администратора</span>
+                <span className="text-[10px] text-slate-400 italic">Запросите доступ у админа</span>
               )}
             </div>
           </div>
