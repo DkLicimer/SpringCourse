@@ -61,6 +61,7 @@ export async function POST(req: NextRequest) {
     overdueAssigneesSent: 0,
     adminOverdueDigestSent: 0,
     perspectiveRemindersSent: 0,
+    annualArchiveRemindersSent: 0,
     dailyReportsMissingSent: 0,
     duplicatesSkipped: 0,
   };
@@ -256,10 +257,43 @@ export async function POST(req: NextRequest) {
           else stats.perspectiveRemindersSent++;
         }
       }
+
+      // 4. Январское напоминание о годовой архивации и очистке прошлого года
+      const [, monthStr, dayStr] = todayStr.split("-");
+      const currentYearNum = parseInt(todayStr.slice(0, 4), 10);
+      const prevYear = currentYearNum - 1;
+      if (
+        monthStr === "01" &&
+        (dayStr === "10" || dayStr === "20" || dayStr === "30") &&
+        admins.length > 0
+      ) {
+        const prevYearCleanup = await prisma.archiveLog.findFirst({
+          where: { year: prevYear, actionType: "CLEANUP" },
+          select: { id: true },
+        });
+        if (!prevYearCleanup) {
+          const text = `Годовая архивация: выгрузите архив за ${prevYear} год на Яндекс.Диск (или в ZIP) в разделе «Отчеты» и при необходимости очистите завершённые задачи прошлого года.`;
+          for (const admin of admins) {
+            const res = await notifyUser({
+              userId: admin.id,
+              text,
+              link: "/app/dashboard",
+              dedupKey: `annual-archive-reminder:${admin.id}:${prevYear}:${todayStr}`,
+              emailSubject: `Годовая архивация за ${prevYear} год | Task Manager`,
+              emailBadge: "Годовой архив",
+              emailCtaText: "Перейти в Отчеты",
+              vkText: `📦 ${text}\n\n🔗 ${appUrl}/app/dashboard`,
+              awaitExternal: true,
+            });
+            if (res.duplicate) stats.duplicatesSkipped++;
+            else stats.annualArchiveRemindersSent++;
+          }
+        }
+      }
     }
 
     if (mode === "evening" || mode === "all") {
-      // 4. Напоминание о несданном отчёте за день
+      // 5. Напоминание о несданном отчёте за день
       const assignableEmployees = await prisma.user.findMany({
         where: {
           role: "EMPLOYEE",

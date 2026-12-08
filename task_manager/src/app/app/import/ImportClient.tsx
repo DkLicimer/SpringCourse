@@ -4,6 +4,7 @@
 import React, { useState, useTransition, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
+  ArchiveMeetingProtocol,
   ArchiveSnapshot,
   ArchiveTask,
   LiveDbContext,
@@ -22,7 +23,10 @@ import {
 import {
   getLiveImportContext,
   importCalendarEventsAction,
+  importDailyReportsAction,
+  importGeneralMessagesAction,
   importGoalsAndTasksAction,
+  importProtocolsAction,
   importReferenceTablesAction,
   importUsersAndPassportsAction,
   PassportImportItem,
@@ -48,13 +52,16 @@ import {
   MessageSquare,
   FileCheck2,
   Clock,
+  FileText,
+  CalendarCheck,
+  Archive,
 } from "lucide-react";
 
 interface ImportClientProps {
   initialLiveContext: LiveDbContext;
 }
 
-type TabKey = "users" | "tasks" | "tables" | "calendar";
+type TabKey = "users" | "tasks" | "tables" | "calendar" | "records";
 
 function generateTempPassword(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
@@ -91,6 +98,16 @@ function formatChitaDateTime(iso: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function getSnapshotArchiveLabel(snap: ArchiveSnapshot | null): string {
+  if (!snap) return "10.10.2026";
+  if (snap.archiveYear) return String(snap.archiveYear);
+  if (snap.snapshotDate) {
+    const formatted = formatChitaDate(snap.snapshotDate);
+    if (formatted && formatted !== "—") return formatted;
+  }
+  return "10.10.2026";
 }
 
 function MatchBadge({ kind, reason }: { kind: MatchKind; reason?: string }) {
@@ -135,7 +152,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
     setTimeout(() => setToast(null), 5000);
   };
 
-  // Карта oldUserId -> liveUserId (обновляется после импорта и при ручной связке)
   const [userIdMap, setUserIdMap] = useState<Record<string, string>>({});
   const [userDecisions, setUserDecisions] = useState<Record<string, UserImportDecision>>({});
   const [passportItems, setPassportItems] = useState<Record<string, PassportImportItem>>({});
@@ -148,14 +164,12 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
   const [taskOverrides, setTaskOverrides] = useState<
     Record<string, { restoreMode: "ACTIVE" | "ARCHIVE"; newDeadline: string }>
   >({});
-  const [defaultRestoreMode, setDefaultRestoreMode] = useState<"ACTIVE" | "ARCHIVE">("ACTIVE");
   const [defaultNewDeadline, setDefaultNewDeadline] = useState<string>(() => getDefaultDeadlineStr(3));
   const [defaultActiveStatus, setDefaultActiveStatus] = useState<"status-todo" | "status-in-progress">("status-todo");
   const [includeComments, setIncludeComments] = useState(true);
   const [includeReports, setIncludeReports] = useState(true);
   const [notifyOnTaskReturn, setNotifyOnTaskReturn] = useState(false);
 
-  // Фильтры задач
   const [taskSearch, setTaskSearch] = useState("");
   const [taskArchStateFilter, setTaskArchStateFilter] = useState<"all" | "open" | "done">("all");
   const [taskMatchFilter, setTaskMatchFilter] = useState<"all" | "NEW" | "SIMILAR" | "EXACT">("all");
@@ -169,7 +183,17 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
   const [importFocus, setImportFocus] = useState(false);
   const [selectedEventIds, setSelectedEventIds] = useState<Record<string, boolean>>({});
 
+  // Отчёты, протоколы, общий чат
+  const [selectedProtocolIds, setSelectedProtocolIds] = useState<Record<string, boolean>>({});
+  const [selectedReportIds, setSelectedReportIds] = useState<Record<string, boolean>>({});
+  const [selectedChatIds, setSelectedChatIds] = useState<Record<string, boolean>>({});
+  const [previewProtocol, setPreviewProtocol] = useState<ArchiveMeetingProtocol | null>(null);
+  const [recordsSearch, setRecordsSearch] = useState("");
+
+  const archiveLabel = useMemo(() => getSnapshotArchiveLabel(snapshot), [snapshot]);
+
   const initializeFromSnapshot = (snap: ArchiveSnapshot, live: LiveDbContext) => {
+    const label = getSnapshotArchiveLabel(snap);
     const uDec: Record<string, UserImportDecision> = {};
     const initialMap: Record<string, string> = {};
 
@@ -225,9 +249,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
     const gDec: Record<string, { mode: "LINK" | "CREATE"; targetLiveGoalId?: string }> = {};
     for (const g of snap.goals) {
       const m = matchArchiveGoal(g, live.goals);
-      if (m.kind === "EXACT" && m.matched) {
-        gDec[g.id] = { mode: "LINK", targetLiveGoalId: m.matched.id };
-      } else if (m.kind === "SIMILAR" && m.matched) {
+      if ((m.kind === "EXACT" || m.kind === "SIMILAR") && m.matched) {
         gDec[g.id] = { mode: "LINK", targetLiveGoalId: m.matched.id };
       } else {
         gDec[g.id] = { mode: "CREATE" };
@@ -237,9 +259,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
     const tSel: Record<string, boolean> = {};
     const tOv: Record<string, { restoreMode: "ACTIVE" | "ARCHIVE"; newDeadline: string }> = {};
     for (const t of snap.tasks) {
-      const m = matchArchiveTask(t, live.tasks);
+      const m = matchArchiveTask(t, live.tasks, label);
       const wasDone = t.assignments.length > 0 && t.assignments.every((a) => a.statusId === "status-done");
-      // По умолчанию отмечаем только те новые задачи, которых ещё нет в базе и которые не завершены
       tSel[t.id] = m.kind === "NEW" && !wasDone;
       tOv[t.id] = {
         restoreMode: wasDone ? "ARCHIVE" : "ACTIVE",
@@ -268,6 +289,19 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
       evSel[ev.id] = findCalendarMatch(ev, live).kind === "NEW";
     }
 
+    const existingProtocolNums = new Set(live.protocols.map((p) => p.protocolNumber));
+    const protSel: Record<string, boolean> = {};
+    for (const p of snap.meetingProtocols || []) {
+      protSel[p.id] = !existingProtocolNums.has(p.protocolNumber);
+    }
+
+    const existingReportKeys = new Set(live.dailyReports.map((r) => `${r.userId}|${r.dateStr}`));
+    const repSel: Record<string, boolean> = {};
+    for (const r of snap.dailyReports || []) {
+      const liveUid = initialMap[r.userId];
+      repSel[r.id] = liveUid ? !existingReportKeys.has(`${liveUid}|${r.dateStr}`) : false;
+    }
+
     setUserDecisions(uDec);
     setUserIdMap(initialMap);
     setPassportItems(pItems);
@@ -280,6 +314,9 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
     setSelectedPostReqIds(prSel);
     setImportFocus(false);
     setSelectedEventIds(evSel);
+    setSelectedProtocolIds(protSel);
+    setSelectedReportIds(repSel);
+    setSelectedChatIds({});
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -290,15 +327,16 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
       const text = await file.text();
       const parsed = JSON.parse(text) as ArchiveSnapshot;
       if (!Array.isArray(parsed.users) || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.goals)) {
-        throw new Error("Файл не похож на снимок базы Task Manager");
+        throw new Error("Файл не похож на снимок базы Task Manager (ожидается snapshot_YYYY.json)");
       }
 
       setFileName(file.name);
       setSnapshot(parsed);
       initializeFromSnapshot(parsed, liveContext);
       showToast(`Архив «${file.name}» загружен и сравнён с текущей базой`, "success");
-    } catch (err: any) {
-      showToast(err.message || "Не удалось прочитать JSON-файл", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Не удалось прочитать JSON-файл";
+      showToast(msg, "error");
     }
   };
 
@@ -308,11 +346,10 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
         const fresh = await getLiveImportContext();
         setLiveContext(fresh);
         if (snapshot) {
-          // Пересчитываем совпадения задач/справочников после импорта
           setSelectedTaskIds((prev) => {
             const next = { ...prev };
             for (const t of snapshot.tasks) {
-              if (matchArchiveTask(t, fresh.tasks).kind === "EXACT") {
+              if (matchArchiveTask(t, fresh.tasks, archiveLabel).kind === "EXACT") {
                 next[t.id] = false;
               }
             }
@@ -320,13 +357,13 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           });
         }
         showToast("Сверка с текущей базой обновлена", "info");
-      } catch (err: any) {
-        showToast(err.message || "Ошибка обновления контекста", "error");
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Ошибка обновления контекста";
+        showToast(msg, "error");
       }
     });
   };
 
-  // Эффективная карта oldUserId -> liveUserId (учитывает и уже сохранённые, и выбранные LINK)
   const effectiveUserIdMap = useMemo(() => {
     const map: Record<string, string> = { ...userIdMap };
     for (const [oldId, dec] of Object.entries(userDecisions)) {
@@ -366,7 +403,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
       if (taskArchStateFilter === "open" && wasDone) return false;
       if (taskArchStateFilter === "done" && !wasDone) return false;
 
-      const match = matchArchiveTask(t, liveContext.tasks);
+      const match = matchArchiveTask(t, liveContext.tasks, archiveLabel);
       if (taskMatchFilter !== "all" && match.kind !== taskMatchFilter) return false;
 
       if (taskSearch.trim()) {
@@ -378,12 +415,57 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
       }
       return true;
     });
-  }, [snapshot, liveContext.tasks, taskArchStateFilter, taskMatchFilter, taskSearch]);
+  }, [snapshot, liveContext.tasks, taskArchStateFilter, taskMatchFilter, taskSearch, archiveLabel]);
 
   const selectedTasksCount = useMemo(
     () => Object.values(selectedTaskIds).filter(Boolean).length,
     [selectedTaskIds]
   );
+
+  const recordsTotalCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return (
+      (snapshot.meetingProtocols?.length || 0) +
+      (snapshot.dailyReports?.length || 0) +
+      (snapshot.generalMessages?.length || 0)
+    );
+  }, [snapshot]);
+
+  const filteredProtocols = useMemo(() => {
+    const list = snapshot?.meetingProtocols || [];
+    if (!recordsSearch.trim()) return list;
+    const q = recordsSearch.toLowerCase();
+    return list.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.protocolNumber.toLowerCase().includes(q) ||
+        (p.decisionsText || "").toLowerCase().includes(q)
+    );
+  }, [snapshot, recordsSearch]);
+
+  const filteredReports = useMemo(() => {
+    const list = snapshot?.dailyReports || [];
+    if (!recordsSearch.trim()) return list;
+    const q = recordsSearch.toLowerCase();
+    return list.filter((r) => {
+      const author = (archiveUsersById[r.userId] || "").toLowerCase();
+      return (
+        r.dateStr.includes(q) ||
+        author.includes(q) ||
+        (r.generalComment || "").toLowerCase().includes(q)
+      );
+    });
+  }, [snapshot, recordsSearch, archiveUsersById]);
+
+  const filteredChat = useMemo(() => {
+    const list = snapshot?.generalMessages || [];
+    if (!recordsSearch.trim()) return list;
+    const q = recordsSearch.toLowerCase();
+    return list.filter((m) => {
+      const author = (archiveUsersById[m.userId] || "").toLowerCase();
+      return author.includes(q) || m.text.toLowerCase().includes(q);
+    });
+  }, [snapshot, recordsSearch, archiveUsersById]);
 
   // =========================================================================
   // ОБРАБОТЧИКИ СОХРАНЕНИЯ
@@ -402,7 +484,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
         const fresh = await getLiveImportContext();
         setLiveContext(fresh);
 
-        // Обновляем решения для созданных пользователей в LINK, чтобы повторный клик не дублировал
         setUserDecisions((prev) => {
           const next = { ...prev };
           for (const [oldId, liveId] of Object.entries(res.userIdMap)) {
@@ -429,8 +510,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           );
         }
         router.refresh();
-      } catch (err: any) {
-        showToast(err.message || "Ошибка импорта сотрудников", "error");
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка импорта сотрудников", "error");
       }
     });
   };
@@ -459,7 +540,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
 
           return {
             archiveTask: t,
-            restoreMode: ov?.restoreMode ?? defaultRestoreMode,
+            restoreMode: ov?.restoreMode ?? "ACTIVE",
             newDeadline: ov?.newDeadline || defaultNewDeadline,
             targetStatusId: defaultActiveStatus,
             assigneeLiveIds: mappedAssignees,
@@ -474,17 +555,16 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           userIdMap: effectiveUserIdMap,
           archiveUserNames: archiveUsersById,
           notifyAssignees: notifyOnTaskReturn,
+          archiveLabel,
         });
 
         const fresh = await getLiveImportContext();
         setLiveContext(fresh);
         setSelectedTaskIds((prev) => {
           const next = { ...prev };
-          for (const t of fresh.tasks) {
-            for (const ct of chosenTasks) {
-              if (matchArchiveTask(ct, [t]).kind === "EXACT") {
-                next[ct.id] = false;
-              }
+          for (const ct of chosenTasks) {
+            if (matchArchiveTask(ct, fresh.tasks, archiveLabel).kind === "EXACT") {
+              next[ct.id] = false;
             }
           }
           return next;
@@ -502,8 +582,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           );
         }
         router.refresh();
-      } catch (err: any) {
-        showToast(err.message || "Ошибка переноса задач", "error");
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка переноса задач", "error");
       }
     });
   };
@@ -552,8 +632,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           "success"
         );
         router.refresh();
-      } catch (err: any) {
-        showToast(err.message || "Ошибка переноса таблиц", "error");
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка переноса таблиц", "error");
       }
     });
   };
@@ -577,8 +657,90 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
         setSelectedEventIds({});
         showToast(`Перенесено событий календаря: ${res.imported}`, "success");
         router.refresh();
-      } catch (err: any) {
-        showToast(err.message || "Ошибка импорта календаря", "error");
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка импорта календаря", "error");
+      }
+    });
+  };
+
+  const handleImportProtocols = () => {
+    if (!snapshot) return;
+    const chosen = (snapshot.meetingProtocols || []).filter((p) => selectedProtocolIds[p.id]);
+    if (chosen.length === 0) {
+      showToast("Выберите хотя бы один протокол", "error");
+      return;
+    }
+
+    startTransition(async () => {
+      try {
+        const res = await importProtocolsAction({
+          protocols: chosen,
+          userIdMap: effectiveUserIdMap,
+        });
+        const fresh = await getLiveImportContext();
+        setLiveContext(fresh);
+        setSelectedProtocolIds({});
+        showToast(
+          `Протоколов перенесено: ${res.imported} (дублей пропущено: ${res.skippedDuplicates})`,
+          "success"
+        );
+        router.refresh();
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка переноса протоколов", "error");
+      }
+    });
+  };
+
+  const handleImportDailyReports = () => {
+    if (!snapshot) return;
+    const chosen = (snapshot.dailyReports || []).filter((r) => selectedReportIds[r.id]);
+    if (chosen.length === 0) {
+      showToast("Выберите хотя бы один ежедневный отчёт", "error");
+      return;
+    }
+
+    startTransition(async () => {
+      try {
+        const res = await importDailyReportsAction({
+          reports: chosen,
+          userIdMap: effectiveUserIdMap,
+        });
+        const fresh = await getLiveImportContext();
+        setLiveContext(fresh);
+        setSelectedReportIds({});
+        showToast(
+          `Отчётов за день перенесено: ${res.imported} (дублей: ${res.skippedDuplicates}, без привязки сотрудника: ${res.skippedUnmapped})`,
+          res.imported > 0 ? "success" : "info"
+        );
+        router.refresh();
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка переноса отчётов", "error");
+      }
+    });
+  };
+
+  const handleImportChatMessages = () => {
+    if (!snapshot) return;
+    const chosen = (snapshot.generalMessages || []).filter((m) => selectedChatIds[m.id]);
+    if (chosen.length === 0) {
+      showToast("Выберите хотя бы одно сообщение чата", "error");
+      return;
+    }
+
+    startTransition(async () => {
+      try {
+        const res = await importGeneralMessagesAction({
+          messages: chosen,
+          userIdMap: effectiveUserIdMap,
+        });
+        setSelectedChatIds({});
+        showToast(
+          `Сообщений чата перенесено: ${res.imported} (дублей пропущено: ${res.skippedDuplicates})`,
+          "success"
+        );
+        router.refresh();
+      } catch (err: unknown) {
+        showToast(err instanceof Error ? err.message : "Ошибка переноса чата", "error");
       }
     });
   };
@@ -608,9 +770,9 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
       {/* Шапка */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">Импорт из архива</h2>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight">Импорт и просмотр архива</h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Наглядное сравнение архивного снимка с текущей базой данных и выборочный перенос без дублей
+            Загрузите файл <code className="bg-slate-100 px-1.5 py-0.5 rounded">snapshot_YYYY.json</code> из годового ZIP-архива для просмотра, сравнения с текущей БД и выборочного восстановления
           </p>
         </div>
 
@@ -641,8 +803,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           <span>• Анкет: <strong>{liveContext.passports.length}</strong></span>
           <span>• Тем: <strong>{liveContext.goals.length}</strong></span>
           <span>• Задач: <strong>{liveContext.tasks.length}</strong></span>
-          <span>• Контактов: <strong>{liveContext.contacts.length}</strong></span>
-          <span>• Встреч: <strong>{liveContext.calendarEvents.length}</strong></span>
+          <span>• Отчётов: <strong>{liveContext.dailyReports.length}</strong></span>
+          <span>• Протоколов: <strong>{liveContext.protocols.length}</strong></span>
         </div>
 
         <div className="flex items-center gap-2 text-[11px]">
@@ -660,8 +822,8 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           <div className="space-y-1">
             <h3 className="text-base font-bold text-slate-800">Загрузите файл снимка архива (.json)</h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-              Выберите файл <code className="bg-slate-100 px-1.5 py-0.5 rounded">archive_backup_2026-10-10.json</code>.
-              Сразу после загрузки система покажет все записи, сравнит их с текущей базой и отметит отличия.
+              Распакуйте годовой ZIP-архив (<code className="bg-slate-100 px-1.5 py-0.5 rounded">TaskManager_Archive_YYYY.zip</code>) и выберите файл{" "}
+              <code className="bg-slate-100 px-1.5 py-0.5 rounded">snapshot_YYYY.json</code>. Система покажет все архивные данные в удобном виде без обязательного импорта в БД.
             </p>
           </div>
           <label className="inline-flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs">
@@ -676,7 +838,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
             <button
               onClick={() => setActiveTab("users")}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
                 activeTab === "users" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -686,7 +848,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
 
             <button
               onClick={() => setActiveTab("tasks")}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
                 activeTab === "tasks" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -696,7 +858,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
 
             <button
               onClick={() => setActiveTab("tables")}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
                 activeTab === "tables" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -706,12 +868,22 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
 
             <button
               onClick={() => setActiveTab("calendar")}
-              className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
                 activeTab === "calendar" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
               }`}
             >
               <Calendar className="h-4 w-4" />
               4. Календарь ({snapshot.calendarEvents.length})
+            </button>
+
+            <button
+              onClick={() => setActiveTab("records")}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-all ${
+                activeTab === "records" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Archive className="h-4 w-4" />
+              5. Отчёты, Протоколы и Чат ({recordsTotalCount})
             </button>
           </div>
 
@@ -723,11 +895,10 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
               <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-950 flex items-start gap-2.5">
                 <AlertTriangle className="h-4.5 w-4.5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Сначала настройте сотрудников:</strong> свяжите архивных сотрудников с теми, кто уже создан в новой базе (или создайте недостающих с новыми паролями и правилами). Это позволит точно привязать исполнителей к задачам и встречам на следующих вкладках.
+                  <strong>Сначала проверьте сопоставление сотрудников:</strong> если сотрудники в текущей БД уже есть (обычная ситуация после ежегодной очистки), система автоматически связала их по Email/ФИО. Выберите действие, если нужно создать недостающих или дополнить анкеты.
                 </div>
               </div>
 
-              {/* Список пользователей */}
               <div className="space-y-3">
                 {snapshot.users.map((archUser) => {
                   const dec = userDecisions[archUser.id];
@@ -984,7 +1155,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                 })}
               </div>
 
-              {/* Анкеты Состава коллектива */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
                 <div className="flex items-center justify-between border-b pb-3">
                   <div>
@@ -992,7 +1162,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                       Анкеты «Состав коллектива» ({snapshot.socialPassports.length})
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      Для уже существующих сотрудников в режиме «Дополнить пустые поля» заполнятся только недостающие данные (ДР, телефоны, дети, хобби, подарки)
+                      Для существующих сотрудников в режиме «Дополнить пустые поля» заполнятся только недостающие данные
                     </p>
                   </div>
                 </div>
@@ -1062,7 +1232,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           {/* ================================================================= */}
           {activeTab === "tasks" && (
             <div className="space-y-6">
-              {/* Сопоставление тем */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
                 <h3 className="font-extrabold text-slate-900 text-sm">
                   Сопоставление тем ({snapshot.goals.length})
@@ -1107,7 +1276,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                 </div>
               </div>
 
-              {/* Параметры переноса и фильтры */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1117,7 +1285,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                         const next = { ...selectedTaskIds };
                         for (const t of filteredTasks) {
                           const wasDone = t.assignments.length > 0 && t.assignments.every((a) => a.statusId === "status-done");
-                          if (!wasDone && matchArchiveTask(t, liveContext.tasks).kind !== "EXACT") {
+                          if (!wasDone && matchArchiveTask(t, liveContext.tasks, archiveLabel).kind !== "EXACT") {
                             next[t.id] = true;
                           }
                         }
@@ -1132,7 +1300,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                       onClick={() => {
                         const next = { ...selectedTaskIds };
                         for (const t of filteredTasks) {
-                          if (matchArchiveTask(t, liveContext.tasks).kind !== "EXACT") {
+                          if (matchArchiveTask(t, liveContext.tasks, archiveLabel).kind !== "EXACT") {
                             next[t.id] = true;
                           }
                         }
@@ -1156,7 +1324,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                   </span>
                 </div>
 
-                {/* Настройки возврата */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-1">Новый дедлайн (для возврата в работу)</label>
@@ -1222,7 +1389,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                   </div>
                 </div>
 
-                {/* Фильтры поиска */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="relative">
                     <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
@@ -1255,7 +1421,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                   </select>
                 </div>
 
-                {/* Таблица задач */}
                 <div className="overflow-x-auto border border-slate-200 rounded-2xl">
                   <table className="min-w-full divide-y divide-slate-200 text-xs">
                     <thead className="bg-slate-50">
@@ -1270,7 +1435,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {filteredTasks.map((t) => {
-                        const match = matchArchiveTask(t, liveContext.tasks);
+                        const match = matchArchiveTask(t, liveContext.tasks, archiveLabel);
                         const wasDone = t.assignments.length > 0 && t.assignments.every((a) => a.statusId === "status-done");
                         const goalInfo = archiveGoalsById[t.goalId];
                         const ov = taskOverrides[t.id] || {
@@ -1415,7 +1580,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
           {/* ================================================================= */}
           {activeTab === "tables" && (
             <div className="space-y-5 text-xs">
-              {/* Контакты */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
                 <h3 className="font-extrabold text-slate-900 text-sm">
                   Справочник контактов ({snapshot.contacts.length})
@@ -1447,7 +1611,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                 </div>
               </div>
 
-              {/* Командообразование */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
                 <h3 className="font-extrabold text-slate-900 text-sm">
                   Командообразование ({snapshot.teambuildings.length})
@@ -1479,7 +1642,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                 </div>
               </div>
 
-              {/* Контент-план и заявки */}
               <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
                 <h3 className="font-extrabold text-slate-900 text-sm">
                   Контент-план ({snapshot.contentPlans.length}) и Заявки на посты ({snapshot.postRequests.length})
@@ -1535,7 +1697,6 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
                 </div>
               </div>
 
-              {/* Главные акценты (GlobalFocus) */}
               {snapshot.globalFocus && (
                 <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-2">
                   <label className="flex items-center gap-2.5 font-extrabold text-slate-900 text-sm cursor-pointer">
@@ -1654,6 +1815,274 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
               </div>
             </div>
           )}
+
+          {/* ================================================================= */}
+          {/* ВКЛАДКА 5: ПРОТОКОЛЫ, ЕЖЕДНЕВНЫЕ ОТЧЁТЫ И ОБЩИЙ ЧАТ */}
+          {/* ================================================================= */}
+          {activeTab === "records" && (
+            <div className="space-y-6 text-xs">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Поиск по протоколам, отчётам и сообщениям чата..."
+                    value={recordsSearch}
+                    onChange={(e) => setRecordsSearch(e.target.value)}
+                    className="w-full pl-8 pr-3 py-2 border border-slate-200 rounded-xl bg-slate-50"
+                  />
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Вы можете просто читать архив здесь или выборочно восстановить записи в живую БД.
+                </span>
+              </div>
+
+              {/* 1. Протоколы совещаний */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-blue-600" />
+                    Протоколы совещаний ({filteredProtocols.length})
+                  </h3>
+                  {filteredProtocols.length > 0 && (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existingNums = new Set(liveContext.protocols.map((p) => p.protocolNumber));
+                          const next: Record<string, boolean> = {};
+                          for (const p of filteredProtocols) {
+                            if (!existingNums.has(p.protocolNumber)) next[p.id] = true;
+                          }
+                          setSelectedProtocolIds(next);
+                        }}
+                        className="px-3 py-1 bg-blue-50 text-blue-800 rounded-xl font-bold cursor-pointer"
+                      >
+                        Выбрать новые
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleImportProtocols}
+                        disabled={isPending}
+                        className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Восстановить выбранные ({Object.values(selectedProtocolIds).filter(Boolean).length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {filteredProtocols.length === 0 ? (
+                  <div className="py-6 text-center text-slate-400 italic">
+                    В этом снимке нет протоколов совещаний
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {filteredProtocols.map((p) => {
+                      const exists = liveContext.protocols.some(
+                        (lp) => lp.protocolNumber === p.protocolNumber
+                      );
+                      return (
+                        <div key={p.id} className="py-3 flex items-center justify-between gap-3">
+                          <label className="flex items-center gap-3 cursor-pointer min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedProtocolIds[p.id])}
+                              onChange={(e) =>
+                                setSelectedProtocolIds((prev) => ({ ...prev, [p.id]: e.target.checked }))
+                              }
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded font-black text-[10px]">
+                                  {p.protocolNumber}
+                                </span>
+                                <span className="font-bold text-slate-900 truncate">{p.title}</span>
+                                <MatchBadge kind={exists ? "EXACT" : "NEW"} />
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {formatChitaDate(p.meetingDate)} • Председатель:{" "}
+                                {archiveUsersById[p.chairmanId] || "Руководитель"} • Участников:{" "}
+                                {p.attendeeIds.length}
+                              </div>
+                            </div>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewProtocol(p)}
+                            className="px-2.5 py-1.5 hover:bg-slate-100 text-blue-600 rounded-lg font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <Eye className="h-4 w-4" /> Читать
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Ежедневные отчёты */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <CalendarCheck className="h-4 w-4 text-emerald-600" />
+                    Ежедневные отчёты ({filteredReports.length})
+                  </h3>
+                  {filteredReports.length > 0 && (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const existingKeys = new Set(
+                            liveContext.dailyReports.map((r) => `${r.userId}|${r.dateStr}`)
+                          );
+                          const next: Record<string, boolean> = {};
+                          for (const r of filteredReports) {
+                            const liveUid = effectiveUserIdMap[r.userId];
+                            if (liveUid && !existingKeys.has(`${liveUid}|${r.dateStr}`)) {
+                              next[r.id] = true;
+                            }
+                          }
+                          setSelectedReportIds(next);
+                        }}
+                        className="px-3 py-1 bg-emerald-50 text-emerald-800 rounded-xl font-bold cursor-pointer"
+                      >
+                        Выбрать новые
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleImportDailyReports}
+                        disabled={isPending}
+                        className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Восстановить выбранные ({Object.values(selectedReportIds).filter(Boolean).length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {filteredReports.length === 0 ? (
+                  <div className="py-6 text-center text-slate-400 italic">
+                    В этом снимке нет ежедневных отчётов
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                    {filteredReports.map((r) => {
+                      const liveUid = effectiveUserIdMap[r.userId];
+                      const exists = liveUid
+                        ? liveContext.dailyReports.some(
+                            (lr) => lr.userId === liveUid && lr.dateStr === r.dateStr
+                          )
+                        : false;
+                      const tasksArr = Array.isArray(r.tasksData) ? r.tasksData : [];
+
+                      return (
+                        <label key={r.id} className="py-3 flex items-start justify-between gap-3 cursor-pointer">
+                          <div className="flex items-start gap-3">
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              checked={Boolean(selectedReportIds[r.id])}
+                              onChange={(e) =>
+                                setSelectedReportIds((prev) => ({ ...prev, [r.id]: e.target.checked }))
+                              }
+                            />
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-black text-slate-900">{r.dateStr}</span>
+                                <span className="font-bold text-blue-700">
+                                  {archiveUsersById[r.userId] || "Сотрудник"}
+                                </span>
+                                <MatchBadge kind={exists ? "EXACT" : "NEW"} />
+                              </div>
+                              {r.generalComment && (
+                                <p className="text-slate-600 whitespace-pre-line">{r.generalComment}</p>
+                              )}
+                              {tasksArr.length > 0 && (
+                                <div className="text-[11px] text-slate-500">
+                                  Отмечено задач: <strong>{tasksArr.length}</strong>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Общий чат команды */}
+              <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                    <MessageSquare className="h-4 w-4 text-indigo-600" />
+                    Общий чат команды ({filteredChat.length})
+                  </h3>
+                  {filteredChat.length > 0 && (
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const m of filteredChat) next[m.id] = true;
+                          setSelectedChatIds(next);
+                        }}
+                        className="px-3 py-1 bg-indigo-50 text-indigo-800 rounded-xl font-bold cursor-pointer"
+                      >
+                        Выбрать все
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedChatIds({})}
+                        className="px-3 py-1 bg-slate-100 text-slate-600 rounded-xl font-bold cursor-pointer"
+                      >
+                        Снять
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleImportChatMessages}
+                        disabled={isPending}
+                        className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Восстановить выбранные ({Object.values(selectedChatIds).filter(Boolean).length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {filteredChat.length === 0 ? (
+                  <div className="py-6 text-center text-slate-400 italic">
+                    В этом снимке нет сообщений общего чата
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+                    {filteredChat.map((m) => (
+                      <label key={m.id} className="py-2.5 flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="mt-1"
+                          checked={Boolean(selectedChatIds[m.id])}
+                          onChange={(e) =>
+                            setSelectedChatIds((prev) => ({ ...prev, [m.id]: e.target.checked }))
+                          }
+                        />
+                        <div className="space-y-0.5">
+                          <div className="text-[11px] text-slate-500">
+                            <strong className="text-slate-800">
+                              {archiveUsersById[m.userId] || "Сотрудник"}
+                            </strong>{" "}
+                            • {formatChitaDateTime(m.createdAt)}
+                          </div>
+                          <div className="text-slate-800 whitespace-pre-line">{m.text}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1677,7 +2106,7 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
 
             <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
               {(() => {
-                const match = matchArchiveTask(previewTask, liveContext.tasks);
+                const match = matchArchiveTask(previewTask, liveContext.tasks, archiveLabel);
                 if (!match.matched) return null;
                 return (
                   <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl space-y-2">
@@ -1778,6 +2207,72 @@ export function ImportClient({ initialLiveContext }: ImportClientProps) {
               <button
                 type="button"
                 onClick={() => setPreviewTask(null)}
+                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* МОДАЛКА ЧТЕНИЯ АРХИВНОГО ПРОТОКОЛА */}
+      {/* ================================================================= */}
+      {previewProtocol && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 bg-blue-600 text-white rounded-lg text-xs font-black">
+                  {previewProtocol.protocolNumber}
+                </span>
+                <h3 className="font-bold text-slate-900 text-base">{previewProtocol.title}</h3>
+              </div>
+              <button onClick={() => setPreviewProtocol(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs text-slate-800">
+              <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
+                <div><strong>Дата:</strong> {formatChitaDate(previewProtocol.meetingDate)}</div>
+                <div><strong>Место:</strong> {previewProtocol.location || "Онлайн-аудиокомната"}</div>
+                <div><strong>Председатель:</strong> {archiveUsersById[previewProtocol.chairmanId] || "—"}</div>
+                <div>
+                  <strong>Участники:</strong>{" "}
+                  {previewProtocol.attendeeIds.map((id) => archiveUsersById[id] || id).join(", ") || "—"}
+                </div>
+              </div>
+
+              {previewProtocol.agenda && (
+                <div>
+                  <div className="font-bold uppercase text-[10px] text-slate-400 mb-1">Повестка дня</div>
+                  <p className="p-3 bg-slate-50 rounded-xl border whitespace-pre-line">{previewProtocol.agenda}</p>
+                </div>
+              )}
+
+              {previewProtocol.discussionText && (
+                <div>
+                  <div className="font-bold uppercase text-[10px] text-slate-400 mb-1">Слушали</div>
+                  <p className="p-3 bg-slate-50 rounded-xl border whitespace-pre-line">{previewProtocol.discussionText}</p>
+                </div>
+              )}
+
+              {previewProtocol.decisionsText && (
+                <div>
+                  <div className="font-bold uppercase text-[10px] text-slate-400 mb-1">Постановили / Решения</div>
+                  <p className="p-3 bg-blue-50/50 rounded-xl border border-blue-200 whitespace-pre-line">
+                    {previewProtocol.decisionsText}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPreviewProtocol(null)}
                 className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
               >
                 Закрыть

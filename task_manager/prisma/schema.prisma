@@ -83,6 +83,9 @@ model User {
 
   // Связь с Составом коллектива (1-к-1)
   socialPassport      SocialPassport?
+
+  // Журнал архивов и бэкапов
+  archiveLogs         ArchiveLog[]
 }
 
 // Отчет за рабочий день
@@ -399,4 +402,21 @@ model Notification {
   link      String?
   dedupKey  String?  @unique
   createdAt DateTime @default(now())
+}
+
+// Журнал годовых архивов, очисток и внесерверных бэкапов
+model ArchiveLog {
+  id             String   @id @default(uuid())
+  year           Int
+  actionType     String   // "EXPORT" | "CLEANUP" | "OFFSITE_ARCHIVE" | "OFFSITE_BACKUP"
+  fileName       String?
+  checksumSha256 String?
+  sizeBytes      Int?
+  remoteUploaded Boolean  @default(false)
+  details        Json?
+  createdById    String?
+  createdBy      User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime @default(now())
+
+  @@index([year, actionType])
 }

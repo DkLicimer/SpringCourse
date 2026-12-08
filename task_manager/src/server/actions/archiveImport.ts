@@ -2,6 +2,7 @@
 "use server";
 
 import prisma from "@/lib/prisma";
+import { Prisma, ProtocolStatus } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { revalidatePath } from "next/cache";
 import { getServerSession } from "next-auth/next";
@@ -12,8 +13,11 @@ import {
   ArchiveCalendarEvent,
   ArchiveContact,
   ArchiveContentPlan,
+  ArchiveDailyReport,
+  ArchiveGeneralMessage,
   ArchiveGlobalFocus,
   ArchiveGoal,
+  ArchiveMeetingProtocol,
   ArchivePostRequest,
   ArchiveSocialPassport,
   ArchiveTask,
@@ -44,6 +48,8 @@ export async function getLiveImportContext(): Promise<LiveDbContext> {
     contentPlans,
     postRequests,
     calendarEvents,
+    dailyReports,
+    protocols,
     globalFocus,
   ] = await Promise.all([
     prisma.user.findMany({
@@ -119,6 +125,12 @@ export async function getLiveImportContext(): Promise<LiveDbContext> {
     prisma.calendarEvent.findMany({
       select: { id: true, title: true, startTime: true, endTime: true, type: true },
     }),
+    prisma.dailyReport.findMany({
+      select: { id: true, userId: true, dateStr: true },
+    }),
+    prisma.meetingProtocol.findMany({
+      select: { id: true, protocolNumber: true, title: true, meetingDate: true },
+    }),
     prisma.globalFocus.findUnique({
       where: { id: "current_focus" },
       select: { focusWeek: true, staffAttention: true, importantNow: true },
@@ -162,6 +174,11 @@ export async function getLiveImportContext(): Promise<LiveDbContext> {
       endTime: ce.endTime.toISOString(),
       type: String(ce.type),
     })),
+    dailyReports,
+    protocols: protocols.map((p) => ({
+      ...p,
+      meetingDate: p.meetingDate.toISOString(),
+    })),
     globalFocus,
   };
 }
@@ -175,7 +192,6 @@ export interface UserImportDecision {
   mode: "LINK" | "CREATE" | "SKIP";
   targetLiveUserId?: string;
   mergeEmptyFields?: boolean;
-  // Поля при создании нового сотрудника (под новые правила)
   email?: string;
   name?: string;
   initials?: string;
@@ -373,7 +389,6 @@ export async function importUsersAndPassportsAction(input: {
     }
 
     if (item.mode === "CREATE") {
-      // Проверяем, нет ли уже анкеты с таким userId
       if (mappedUserId) {
         const byUser = await prisma.socialPassport.findUnique({ where: { userId: mappedUserId } });
         if (byUser) {
@@ -463,8 +478,10 @@ export async function importGoalsAndTasksAction(input: {
   userIdMap: Record<string, string>;
   archiveUserNames: Record<string, string>;
   notifyAssignees: boolean;
+  archiveLabel?: string;
 }) {
   const session = await requireAdminSession();
+  const archiveLabel = input.archiveLabel?.trim() || "10.10.2026";
 
   const goalIdMap: Record<string, string> = {};
   let createdGoals = 0;
@@ -502,9 +519,8 @@ export async function importGoalsAndTasksAction(input: {
 
   for (const item of input.tasks) {
     const t = item.archiveTask;
-    const tag = getArchiveTaskTag(t.taskNumber);
+    const tag = getArchiveTaskTag(t.taskNumber, archiveLabel);
 
-    // Защита от дублей: проверяем, не перенесена ли уже задача с этим старым номером
     const existingDuplicate = await prisma.task.findFirst({
       where: {
         OR: [
@@ -563,6 +579,7 @@ export async function importGoalsAndTasksAction(input: {
               : "SIMULTANEOUS",
           isPriority: t.isPriority,
           isRecurring: t.isRecurring,
+          recurringDayOfWeek: t.isRecurring ? t.recurringDayOfWeek ?? null : null,
           isPerspective: item.restoreMode === "ACTIVE" ? false : t.isPerspective,
           goalId: targetGoalId,
           createdById: createdByLiveId,
@@ -808,4 +825,180 @@ export async function importCalendarEventsAction(input: {
 
   revalidatePath("/app/calendar");
   return { imported };
+}
+
+// =========================================================================
+// 4. ИМПОРТ ПРОТОКОЛОВ СОВЕЩАНИЙ, ЕЖЕДНЕВНЫХ ОТЧЁТОВ И ОБЩЕГО ЧАТА
+// =========================================================================
+
+export async function importProtocolsAction(input: {
+  protocols: ArchiveMeetingProtocol[];
+  userIdMap: Record<string, string>;
+}) {
+  const session = await requireAdminSession();
+
+  let imported = 0;
+  let skippedDuplicates = 0;
+
+  for (const p of input.protocols) {
+    const existing = await prisma.meetingProtocol.findUnique({
+      where: { protocolNumber: p.protocolNumber },
+      select: { id: true },
+    });
+    if (existing) {
+      skippedDuplicates++;
+      continue;
+    }
+
+    const chairmanId = input.userIdMap[p.chairmanId] || session.user.id;
+    const secretaryId = p.secretaryId ? input.userIdMap[p.secretaryId] || null : null;
+    const attendeeLiveIds = Array.from(
+      new Set(
+        (p.attendeeIds || [])
+          .map((oldId) => input.userIdMap[oldId])
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    let validCalendarEventId: string | null = null;
+    if (p.calendarEventId) {
+      const ev = await prisma.calendarEvent.findUnique({
+        where: { id: p.calendarEventId },
+        select: { id: true, protocol: { select: { id: true } } },
+      });
+      if (ev && !ev.protocol) {
+        validCalendarEventId = ev.id;
+      }
+    }
+
+    const status: ProtocolStatus =
+      p.status === "DRAFT" || p.status === "ARCHIVED" || p.status === "SIGNED"
+        ? p.status
+        : "SIGNED";
+
+    await prisma.meetingProtocol.create({
+      data: {
+        protocolNumber: p.protocolNumber,
+        title: p.title,
+        meetingDate: new Date(p.meetingDate),
+        startTime: p.startTime ? new Date(p.startTime) : null,
+        endTime: p.endTime ? new Date(p.endTime) : null,
+        location: p.location || "Онлайн-аудиокомната",
+        calendarEventId: validCalendarEventId,
+        chairmanId,
+        secretaryId,
+        agenda: p.agenda,
+        discussionText: p.discussionText,
+        decisionsText: p.decisionsText,
+        status,
+        attendees:
+          attendeeLiveIds.length > 0
+            ? { connect: attendeeLiveIds.map((id) => ({ id })) }
+            : undefined,
+      },
+    });
+    imported++;
+  }
+
+  revalidatePath("/app/protocols");
+  return { imported, skippedDuplicates };
+}
+
+export async function importDailyReportsAction(input: {
+  reports: ArchiveDailyReport[];
+  userIdMap: Record<string, string>;
+}) {
+  await requireAdminSession();
+
+  let imported = 0;
+  let skippedDuplicates = 0;
+  let skippedUnmapped = 0;
+
+  for (const r of input.reports) {
+    const liveUserId = input.userIdMap[r.userId];
+    if (!liveUserId) {
+      skippedUnmapped++;
+      continue;
+    }
+
+    const existing = await prisma.dailyReport.findUnique({
+      where: {
+        userId_dateStr: {
+          userId: liveUserId,
+          dateStr: r.dateStr,
+        },
+      },
+      select: { id: true },
+    });
+
+    if (existing) {
+      skippedDuplicates++;
+      continue;
+    }
+
+    await prisma.dailyReport.create({
+      data: {
+        userId: liveUserId,
+        dateStr: r.dateStr,
+        reportDate: new Date(r.reportDate),
+        generalComment: r.generalComment ?? "",
+        tasksData:
+          r.tasksData !== null && r.tasksData !== undefined
+            ? (r.tasksData as Prisma.InputJsonValue)
+            : undefined,
+      },
+    });
+    imported++;
+  }
+
+  revalidatePath("/app/daily-report");
+  return { imported, skippedDuplicates, skippedUnmapped };
+}
+
+export async function importGeneralMessagesAction(input: {
+  messages: ArchiveGeneralMessage[];
+  userIdMap: Record<string, string>;
+}) {
+  const session = await requireAdminSession();
+
+  if (input.messages.length === 0) {
+    return { imported: 0, skippedDuplicates: 0 };
+  }
+
+  const dates = input.messages
+    .map((m) => new Date(m.createdAt).getTime())
+    .filter((t) => !Number.isNaN(t));
+  const minDate = new Date(Math.min(...dates) - 1000);
+  const maxDate = new Date(Math.max(...dates) + 1000);
+
+  const existing = await prisma.generalMessage.findMany({
+    where: { createdAt: { gte: minDate, lte: maxDate } },
+    select: { userId: true, createdAt: true, text: true },
+  });
+
+  const existingKeys = new Set(
+    existing.map((e) => `${e.userId}|${e.createdAt.toISOString()}|${e.text}`)
+  );
+
+  const toCreate: { userId: string; text: string; createdAt: Date }[] = [];
+  let skippedDuplicates = 0;
+
+  for (const m of input.messages) {
+    const userId = input.userIdMap[m.userId] || session.user.id;
+    const createdAt = new Date(m.createdAt);
+    const key = `${userId}|${createdAt.toISOString()}|${m.text}`;
+    if (existingKeys.has(key)) {
+      skippedDuplicates++;
+      continue;
+    }
+    existingKeys.add(key);
+    toCreate.push({ userId, text: m.text, createdAt });
+  }
+
+  if (toCreate.length > 0) {
+    await prisma.generalMessage.createMany({ data: toCreate });
+  }
+
+  revalidatePath("/app/tasks");
+  return { imported: toCreate.length, skippedDuplicates };
 }

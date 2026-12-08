@@ -8,6 +8,12 @@ export interface SendEmailResult {
   error?: string;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType?: string;
+}
+
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -53,7 +59,7 @@ function getTransporter(): MailTransporter {
       auth: { user, pass },
       connectionTimeout: 10_000,
       greetingTimeout: 10_000,
-      socketTimeout: 15_000,
+      socketTimeout: 30_000,
     });
     cachedKey = key;
   }
@@ -140,7 +146,8 @@ export async function sendEmail(
   to: string,
   subject: string,
   text: string,
-  html?: string
+  html?: string,
+  attachments?: EmailAttachment[]
 ): Promise<SendEmailResult> {
   const recipient = to?.trim();
   if (!recipient) {
@@ -168,6 +175,11 @@ export async function sendEmail(
       subject,
       text,
       html: html || escapeHtml(text).replace(/\n/g, "<br>"),
+      attachments: attachments?.map((a) => ({
+        filename: a.filename,
+        content: a.content,
+        contentType: a.contentType,
+      })),
       headers: {
         "X-Entity-Ref-Type": "transactional",
         "X-Auto-Response-Suppress": "OOF, AutoReply",

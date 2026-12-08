@@ -89,10 +89,12 @@ export interface ArchiveTask {
   assignmentType: "INDIVIDUAL" | "SIMULTANEOUS" | "SEQUENTIAL";
   isPriority: boolean;
   isRecurring: boolean;
+  recurringDayOfWeek?: number | null;
   isPerspective: boolean;
   reminderDate: string | null;
   goalId: string;
   createdById: string;
+  protocolId?: string | null;
   parentTaskId: string | null;
   createdAt: string;
   assignments: ArchiveTaskAssignment[];
@@ -159,8 +161,46 @@ export interface ArchiveGlobalFocus {
   updatedAt: string | null;
 }
 
+export interface ArchiveDailyReport {
+  id: string;
+  userId: string;
+  dateStr: string;
+  reportDate: string;
+  generalComment: string | null;
+  tasksData: unknown;
+  createdAt: string;
+}
+
+export interface ArchiveMeetingProtocol {
+  id: string;
+  protocolNumber: string;
+  title: string;
+  meetingDate: string;
+  startTime: string | null;
+  endTime: string | null;
+  location: string | null;
+  calendarEventId: string | null;
+  chairmanId: string;
+  secretaryId: string | null;
+  agenda: string | null;
+  discussionText: string | null;
+  decisionsText: string | null;
+  status: string;
+  attendeeIds: string[];
+  taskIds: string[];
+  createdAt: string;
+}
+
+export interface ArchiveGeneralMessage {
+  id: string;
+  userId: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface ArchiveSnapshot {
   version: number;
+  archiveYear?: number;
   snapshotDate: string;
   source: string;
   users: ArchiveUser[];
@@ -173,6 +213,9 @@ export interface ArchiveSnapshot {
   postRequests: ArchivePostRequest[];
   calendarEvents: ArchiveCalendarEvent[];
   globalFocus: ArchiveGlobalFocus | null;
+  dailyReports?: ArchiveDailyReport[];
+  meetingProtocols?: ArchiveMeetingProtocol[];
+  generalMessages?: ArchiveGeneralMessage[];
 }
 
 // =========================================================================
@@ -270,6 +313,19 @@ export interface LiveCalendarEventSummary {
   type: string;
 }
 
+export interface LiveDailyReportSummary {
+  id: string;
+  userId: string;
+  dateStr: string;
+}
+
+export interface LiveProtocolSummary {
+  id: string;
+  protocolNumber: string;
+  title: string;
+  meetingDate: string;
+}
+
 export interface LiveDbContext {
   users: LiveUserSummary[];
   passports: LivePassportSummary[];
@@ -280,6 +336,8 @@ export interface LiveDbContext {
   contentPlans: LiveContentPlanSummary[];
   postRequests: LivePostRequestSummary[];
   calendarEvents: LiveCalendarEventSummary[];
+  dailyReports: LiveDailyReportSummary[];
+  protocols: LiveProtocolSummary[];
   globalFocus: {
     focusWeek: string | null;
     staffAttention: string | null;
@@ -455,19 +513,33 @@ export function matchArchiveGoal(
   return { kind: "NEW" };
 }
 
-export function getArchiveTaskTag(oldTaskNumber: number): string {
-  return `[Архив 10.10.2026, старый №${oldTaskNumber}]`;
+export function getArchiveTaskTag(oldTaskNumber: number, archiveLabel = "10.10.2026"): string {
+  return `[Архив ${archiveLabel}, старый №${oldTaskNumber}]`;
+}
+
+export function hasArchiveTaskTag(
+  text: string | null | undefined,
+  oldTaskNumber: number,
+  archiveLabel?: string
+): boolean {
+  if (!text) return false;
+  if (archiveLabel && text.includes(getArchiveTaskTag(oldTaskNumber, archiveLabel))) {
+    return true;
+  }
+  const escapedNum = String(oldTaskNumber).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`\\[Архив [^\\]]+, старый №${escapedNum}\\]`);
+  return pattern.test(text);
 }
 
 export function matchArchiveTask(
   arch: ArchiveTask,
-  liveTasks: LiveTaskSummary[]
+  liveTasks: LiveTaskSummary[],
+  archiveLabel?: string
 ): MatchResult<LiveTaskSummary> {
-  const tag = getArchiveTaskTag(arch.taskNumber);
   const alreadyImported = liveTasks.find(
     (lt) =>
-      (lt.description && lt.description.includes(tag)) ||
-      (lt.adminNotes && lt.adminNotes.includes(tag))
+      hasArchiveTaskTag(lt.description, arch.taskNumber, archiveLabel) ||
+      hasArchiveTaskTag(lt.adminNotes, arch.taskNumber, archiveLabel)
   );
   if (alreadyImported) {
     return {
